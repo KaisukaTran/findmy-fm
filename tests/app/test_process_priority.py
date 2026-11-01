@@ -8,7 +8,9 @@ launch path (scheduled task, watchdog, manual)."""
 from __future__ import annotations
 
 import logging
+import os
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app import main
@@ -67,3 +69,27 @@ def test_lifespan_raises_priority_and_still_boots(monkeypatch, caplog):
     with caplog.at_level(logging.WARNING), TestClient(main.app) as c:
         assert c.get("/health").status_code == 200
     assert len(calls) == 1
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Win32 API")
+def test_real_call_reaches_normal_on_windows():
+    """Exercise the REAL Win32 call: the fake-windll tests above could not catch untyped ctypes
+    truncating the pseudo-handle (ERROR_INVALID_HANDLE on 64-bit), which is how the first
+    version failed live. Drop this process to BELOW_NORMAL, then let the function raise it."""
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    k32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k32.GetPriorityClass.argtypes = [wintypes.HANDLE]
+    k32.GetPriorityClass.restype = wintypes.DWORD
+    me = k32.GetCurrentProcess()
+    before = k32.GetPriorityClass(me)
+    try:
+        assert k32.SetPriorityClass(me, 0x4000)  # BELOW_NORMAL, like the scheduled task
+        msg = main.raise_process_priority()
+        assert msg == "process priority set to NORMAL", msg
+        assert k32.GetPriorityClass(me) == 0x20
+    finally:
+        k32.SetPriorityClass(me, before)

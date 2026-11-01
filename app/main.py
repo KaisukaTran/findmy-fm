@@ -72,9 +72,17 @@ def raise_process_priority(*, os_name: str | None = None, windll=None) -> str:
     try:
         if windll is None:
             import ctypes
+            from ctypes import wintypes
 
-            windll = ctypes.windll
-        k32 = windll.kernel32
+            # Declared types are REQUIRED: untyped, ctypes passes the pseudo-handle -1 as a
+            # 32-bit int and the call fails with ERROR_INVALID_HANDLE on 64-bit Windows (seen
+            # live on 2026-11-01 - the first version of this function did exactly that).
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.GetCurrentProcess.restype = wintypes.HANDLE
+            k32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            k32.SetPriorityClass.restype = wintypes.BOOL
+        else:
+            k32 = windll.kernel32
         normal_priority_class = 0x20
         if k32.SetPriorityClass(k32.GetCurrentProcess(), normal_priority_class):
             return "process priority set to NORMAL"

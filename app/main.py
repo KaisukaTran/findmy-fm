@@ -58,8 +58,37 @@ def ws_feed_should_start() -> bool:
     )
 
 
+def raise_process_priority(*, os_name: str | None = None, windll=None) -> str:
+    """Set this process to NORMAL priority on Windows; return a one-line outcome, never raise.
+
+    The restart task runs with Priority 7, so uvicorn inherited BELOW_NORMAL and starved for CPU
+    whenever the machine was busy (2026-10-30: /health 3-10 s, cycles 35-45 s instead of ~7 s).
+    BELOW_NORMAL -> NORMAL needs no admin right, and doing it here covers every launch path
+    (scheduled task, watchdog, manual) without touching the system's task settings."""
+    import os
+
+    if (os_name or os.name) != "nt":
+        return "process priority: skipped (not Windows)"
+    try:
+        if windll is None:
+            import ctypes
+
+            windll = ctypes.windll
+        k32 = windll.kernel32
+        normal_priority_class = 0x20
+        if k32.SetPriorityClass(k32.GetCurrentProcess(), normal_priority_class):
+            return "process priority set to NORMAL"
+        return "process priority: SetPriorityClass failed (returned 0)"
+    except Exception as exc:  # a priority tweak must never stop the app from booting
+        return f"process priority: failed ({type(exc).__name__}: {exc})"
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    try:
+        logging.getLogger("app.main").info(raise_process_priority())
+    except Exception:
+        logging.getLogger("app.main").warning("raising process priority failed", exc_info=True)
     init_db()
     from app import runtime, scheduler, security
     from app.config import settings

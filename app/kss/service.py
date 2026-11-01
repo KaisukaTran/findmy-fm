@@ -3161,26 +3161,36 @@ def sweep_deadlines(db: Session, now: datetime | None = None) -> list[int]:
     closed: list[int] = []
     deferred = 0
     for row in overdue:
-        if _exit_in_flight(db, row.id):
+        sid, sym = row.id, row.symbol  # read before the try: a rollback expires `row`
+        if _exit_in_flight(db, sid):
             continue  # its stop/trailing sell is already queued — a deadline sell would duplicate it
         if limit > 0 and budget <= 0:
             deferred += 1  # over today's budget — stays ACTIVE until a later sweep
             continue
-        py = _to_pyramid(row)
-        py.stop("deadline")
-        _save_state(row, py)
-        if row.total_filled_qty > 0:
-            _queue(db, {
-                "symbol": row.symbol, "side": "SELL", "quantity": row.total_filled_qty,
-                "price": 0.0, "order_type": "MARKET",
-                "source_ref": f"pyramid:{row.id}:deadline",
-                "strategy_name": f"Pyramid_{row.symbol}",
-                "note": f"Deadline close after {row.deadline_days}d",
-            })
-        _cancel_pending_waves(db, row.id)  # closing → cancel any stale DCA orders (no late orphans)
-        audit.log(db, "scheduler", "deadline_close", entity=f"kss:{row.id}",
-                  symbol=row.symbol, deadline_days=row.deadline_days)
-        closed.append(row.id)
+        # One sick session must not abort the sweep (and with it the whole scheduler cycle, every
+        # cycle). It spends no budget; the others still close. NOTE `queue_order` commits on its
+        # own, so a failure after `_queue` leaves that SELL queued: the next sweep's
+        # `_exit_in_flight` skips the session and the SELL's fill closes it via handle_fill_event.
+        try:
+            py = _to_pyramid(row)
+            py.stop("deadline")
+            _save_state(row, py)
+            if row.total_filled_qty > 0:
+                _queue(db, {
+                    "symbol": row.symbol, "side": "SELL", "quantity": row.total_filled_qty,
+                    "price": 0.0, "order_type": "MARKET",
+                    "source_ref": f"pyramid:{row.id}:deadline",
+                    "strategy_name": f"Pyramid_{row.symbol}",
+                    "note": f"Deadline close after {row.deadline_days}d",
+                })
+            _cancel_pending_waves(db, row.id)  # closing → cancel any stale DCA orders (no late orphans)
+            audit.log(db, "scheduler", "deadline_close", entity=f"kss:{row.id}",
+                      symbol=row.symbol, deadline_days=row.deadline_days)
+            db.commit()  # per session, so a later failure's rollback cannot undo this close
+        except Exception as exc:
+            _session_eval_failed(db, sid, sym, "deadline", exc)
+            continue
+        closed.append(sid)
         budget -= 1
     if deferred:
         # One row per sweep (not per session, not Telegram): visible on the Audit tab, no spam.

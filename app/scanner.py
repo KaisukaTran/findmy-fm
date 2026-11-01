@@ -532,7 +532,8 @@ def _run_scan_locked(db: Session, mode: str | None = None) -> dict:
     provider = data_provider()
     mode = mode or ("auto" if settings.auto_trade else "semi")
 
-    service.sweep_deadlines(db)  # housekeeping: close anything past its deadline
+    # (No deadline sweep here: the scheduler sweeps right before every scan, and a manual /api/scan
+    # need not close deadlines — a second, unguarded call could abort the scan.)
 
     # Pre-scan capacity gate (user req): if NO new session can open — the concurrency cap is hit
     # or the deployable budget / 25% backup reserve is exhausted — skip the WHOLE scan. Otherwise

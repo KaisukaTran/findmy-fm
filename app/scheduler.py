@@ -345,7 +345,14 @@ def run_cycle(db: Session) -> dict:
     # Straight after reconciliation, while session statuses are fresh: retire rungs still
     # pending for a session that has ended, so the venue never holds an unmanaged BUY.
     service.sweep_orphan_waves(db)
-    closed = service.sweep_deadlines(db)
+    # Per-session failures are contained inside the sweep; this guard covers the query itself so
+    # TP management, the resting-TP sync and the circuit breaker below always run.
+    try:
+        closed = service.sweep_deadlines(db)
+    except Exception:
+        db.rollback()
+        logger.exception("run_cycle: sweep_deadlines failed; continuing the cycle")
+        closed = []
     tp = service.manage_open_sessions(db)
     service.manage_orphan_positions(db)  # TP/SL leftover positions no session/OPUS covers
     # Max-DCA is PULL-only now (folded into /summary + a 'Liệt kê' button) — no proactive push.

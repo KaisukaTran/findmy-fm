@@ -847,6 +847,22 @@ def set_kss_settings(body: KssSettingsBody, db: Session = Depends(get_db)):
                 detail=(f"heartbeat_url bị từ chối: {problem}. Chỉ nhận https:// tới máy chủ "
                         "công khai (không localhost, không IP nội bộ/LAN)."),
             )
+    # Cross-field guard: the breaker re-arms only when drawdown <= max_drawdown_pct − margin AND
+    # daily loss <= daily_loss_hard_pct − margin (circuit.evaluate). A margin >= either limit puts
+    # that floor at or below 0 and a frozen breaker never re-arms by itself. Judged on the
+    # EFFECTIVE triple, and only when the request touches it (like the expectancy guard below).
+    _breaker_keys = ("breaker_rearm_hysteresis_pct", "max_drawdown_pct", "daily_loss_hard_pct")
+    if any(k in values for k in _breaker_keys):
+        h = values.get("breaker_rearm_hysteresis_pct", settings.breaker_rearm_hysteresis_pct)
+        dd = values.get("max_drawdown_pct", settings.max_drawdown_pct)
+        daily = values.get("daily_loss_hard_pct", settings.daily_loss_hard_pct)
+        if h > 0 and h >= min(dd, daily):
+            raise HTTPException(
+                status_code=400,
+                detail=(f"breaker_rearm_hysteresis_pct ({h:g}) phải nhỏ hơn cả max_drawdown_pct "
+                        f"({dd:g}) và daily_loss_hard_pct ({daily:g}) — nếu không, cầu dao đã "
+                        "đóng băng sẽ không bao giờ tự mở lại."),
+            )
     # Cross-field guard: expectancy can never exceed tp − round-trip cost, so a gate above that
     # ceiling skips the whole universe forever with no error (the 2026-07-16 12h silent halt —
     # min_expectancy 3.0 vs a 2.70 ceiling after tp went 4.0→3.0). Check the EFFECTIVE pair, since

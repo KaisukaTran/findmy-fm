@@ -189,6 +189,21 @@ def dca_next(session_id: int, body: DcaNext | None = None, db: Session = Depends
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+class ExtendDeadlinesBody(BaseModel):
+    days: int = Field(..., ge=1, le=365)
+    # Default to a preview so a stray click changes nothing; the real run is an explicit choice.
+    dry_run: bool = True
+
+
+@router.post("/deadlines/extend", dependencies=[Depends(require_api_key)])
+def extend_deadlines(body: ExtendDeadlinesBody, db: Session = Depends(get_db)):
+    """Lengthen open sessions' deadlines to start + `days` (never shortens; dry-run by default)."""
+    try:
+        return service.extend_deadlines(db, body.days, dry_run=body.dry_run)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/sessions/{session_id}/dca-preview")
 def dca_preview(session_id: int, db: Session = Depends(get_db)):
     """Read-only: the next DCA+ rung's qty/price/cost (+ SL floor & idle cash) so the UI can

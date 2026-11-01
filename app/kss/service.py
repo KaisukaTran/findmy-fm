@@ -3190,6 +3190,49 @@ def sweep_deadlines(db: Session, now: datetime | None = None) -> list[int]:
     return closed
 
 
+def extend_deadlines(db: Session, days: int, *, dry_run: bool = False) -> dict:
+    """
+    Lengthen the deadline of every ACTIVE session to `started_at + days`, in place.
+
+    `deadline_at` is frozen when a session starts, so changing the `deadline_days` knob only
+    reaches NEW sessions; this is the audited way to move the sessions already open. It measures
+    from each session's own start (not from today) and ONLY lengthens: a session whose deadline
+    is already at or past the target is skipped, so a repeat call is a no-op and a typo can never
+    pull a deadline closer (a shorter deadline is a forced market exit). Touches only the
+    deadline columns — never orders, waves, the take-profit or the position. `dry_run` reports
+    what would change and writes nothing.
+    """
+    if days < 1:
+        raise ValueError("days must be >= 1")
+    rows = (
+        db.query(KssSession)
+        .filter(KssSession.status == SESSION_ACTIVE, KssSession.started_at.isnot(None))
+        .order_by(KssSession.id.asc())
+        .all()
+    )
+    extended: list[dict] = []
+    skipped = 0
+    for row in rows:
+        new_at = row.started_at + timedelta(days=days)
+        if row.deadline_at is not None and row.deadline_at >= new_at:
+            skipped += 1
+            continue
+        old_at = row.deadline_at
+        extended.append({
+            "id": row.id, "symbol": row.symbol,
+            "old": old_at.isoformat() if old_at else None, "new": new_at.isoformat(),
+        })
+        if dry_run:
+            continue
+        row.deadline_at = new_at
+        row.deadline_days = days
+        audit.log(db, "kss", "deadline_extended", entity=f"kss:{row.id}", symbol=row.symbol,
+                  old_deadline_at=old_at, new_deadline_at=new_at, days=days)
+    if not dry_run:
+        db.commit()
+    return {"days": days, "dry_run": dry_run, "extended": extended, "skipped": skipped}
+
+
 def adjust_session(db: Session, session_id: int, **changes: Any) -> dict:
     row = _get_row(db, session_id)
     # The geometric ladder is anchored to entry_price: price(n)=entry×(1-distance%)^n. Changing

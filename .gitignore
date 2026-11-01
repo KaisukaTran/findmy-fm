@@ -30,6 +30,7 @@ data/sot/*.db
 
 # Dev server logs
 *.log
+data/*.log.*
 logs_uvicorn.*
 
 # Local Claude Code tooling skills (generic, not project-specific — the

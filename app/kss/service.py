@@ -1094,6 +1094,13 @@ def handle_fill_event(
         if len(booked) > 1:
             wave_qty = sum(q for q, _ in booked)
             wave_price = sum(q * p for q, p in booked) / wave_qty
+            if (wave_row.status == WAVE_SENT and wave_row.pending_order_id is not None
+                    and wave_qty - filled_qty > 1e-9):
+                # Nothing of this rung ever reached the session, yet earlier pieces are booked:
+                # their hook was lost. Marking the wave filled below would hide them for good.
+                logger.error("%s: applying lost earlier pieces with this one (%s, not %s)",
+                             source_ref, wave_qty, filled_qty)
+                filled_qty, filled_price = wave_qty, wave_price
         wave_row.status = WAVE_FILLED
         wave_row.filled_qty = wave_qty
         wave_row.filled_price = wave_price
@@ -1140,6 +1147,10 @@ def replay_lost_fill_hooks(db: Session) -> list[int]:
     the same transaction as the session totals, so a wave still `sent` whose order has fills has
     had NONE of them applied, and one replayed here can never match again. The order's execution
     slot is held meanwhile, so a hook that is merely still running on another thread is left alone.
+
+    Lost exit SELLs, and a later piece of a rung that is already FILLED, follow in
+    `_replay_failed_hooks` and `_close_sessions_sold_flat`. All three act only on evidence a
+    healthy book never has.
     """
     waves = (
         db.query(KssWave.id, KssWave.session_id, KssWave.wave_num, KssWave.pending_order_id)
@@ -1181,6 +1192,139 @@ def replay_lost_fill_hooks(db: Session) -> list[int]:
         except Exception:  # one sick session must not keep the others stranded
             db.rollback()
             logger.exception("fill-hook replay failed for %s (order %s)", ref, order_id)
+    healed += _replay_failed_hooks(db)
+    healed += _close_sessions_sold_flat(db)
+    return healed
+
+
+# How far back a `fill_hook_failed` row is looked for. Bounded so that the guard's query stays an
+# index range on a large audit log; the replay runs every 90s, so a row this old is a sick one.
+_HOOK_REPLAY_WINDOW = timedelta(days=3)
+_PROFIT_EXITS = frozenset({"tp", "stop", "manual_tp"})
+_RISK_EXITS = frozenset({"sl", "trailing", "trail_sl", "deadline"})
+
+
+def _replay_failed_hooks(db: Session) -> list[int]:
+    """Re-deliver what a ``fill_hook_failed`` row says was lost: an exit SELL, or a later piece of
+    a rung whose first piece did arrive. No such row, nothing to do.
+
+    A lost take-profit left the session ACTIVE on coins already sold: its rungs bought again on
+    the way down and a second full-size SELL was booked against the smaller position.
+
+    Applied at most once. A BUY compares the wave's figure with its booked fills (the hook writes
+    both in one commit, so equal means it did arrive). A SELL has no such figure: its audit row
+    naming the failure is flushed first and commits together with the session."""
+    since = utcnow() - _HOOK_REPLAY_WINDOW
+    failed = (db.query(AuditLog)
+              .filter(AuditLog.created_at >= since, AuditLog.action == "fill_hook_failed")
+              .order_by(AuditLog.id).all())
+    if not failed:
+        return []
+    done = set()
+    for (raw,) in db.query(AuditLog.detail).filter(AuditLog.created_at >= since,
+                                                   AuditLog.action == "fill_hook_replayed"):
+        done.add(json.loads(raw or "{}").get("failed_row"))
+
+    healed: list[int] = []
+    for failed_id, entity, raw in [(f.id, f.entity, f.detail) for f in failed]:
+        if failed_id in done:
+            continue
+        try:
+            d = json.loads(raw or "{}")
+            ref, qty, price = str(d["source_ref"]), float(d["qty"]), float(d["price"])
+            order_id, parts = int(str(entity).split(":")[1]), ref.split(":")
+            with orders._execution_slot(order_id):
+                row = db.get(KssSession, int(parts[1]))
+                if row is None:
+                    continue
+                db.refresh(row)
+                if parts[2] == "wave":
+                    missing = _lost_later_piece(db, row, int(parts[3]), order_id)
+                    if missing is None:
+                        continue
+                    qty, price = missing
+                elif parts[2] in _PROFIT_EXITS:
+                    if row.status not in (SESSION_ACTIVE, SESSION_TP_TRIGGERED):
+                        continue  # ended some other way: history is not rewritten
+                elif parts[2] in _RISK_EXITS:
+                    # Usually STOPPED already (set when the exit was queued); what is missing then
+                    # is the re-entry cooldown.
+                    if row.status not in (SESSION_ACTIVE, SESSION_TP_TRIGGERED, SESSION_STOPPED):
+                        continue
+                else:
+                    continue
+                _redeliver(db, row, ref, order_id, qty, price, failed_row=failed_id)
+                healed.append(order_id)
+        except Exception:  # one sick row must not keep the others stranded
+            db.rollback()
+            logger.exception("fill-hook replay failed for audit row %s", failed_id)
+    return healed
+
+
+def _redeliver(db: Session, row: KssSession, ref: str, order_id: int | None, qty: float,
+               price: float, **why: Any) -> None:
+    """Call the hook again with its audit row in the SAME commit (`handle_fill_event`'s own)."""
+    logger.error("replaying lost fill hook: %s, order %s, %s @ %s", ref, order_id, qty, price)
+    audit.log(db, "kss", "fill_hook_replayed", entity=f"kss:{row.id}", symbol=row.symbol,
+              source_ref=ref, order_id=order_id, qty=qty, price=price, **why)
+    handle_fill_event(db, ref, qty, price)
+    db.commit()
+
+
+def _lost_later_piece(db: Session, row: KssSession, wave_num: int,
+                      order_id: int) -> tuple[float, float] | None:
+    """``(qty, price)`` booked for this rung's order but never applied to the session, or None.
+    A wave still `sent` is `replay_lost_fill_hooks`' own case (it applies the whole rung)."""
+    wave = _wave_row(db, row.id, wave_num)
+    if (row.status != SESSION_ACTIVE or wave is None or wave.status != WAVE_FILLED
+            or wave.pending_order_id != order_id):
+        return None
+    db.refresh(wave)
+    booked = db.query(Fill.quantity, Fill.price).filter(
+        Fill.pending_order_id == order_id, Fill.side == "BUY").all()
+    applied = wave.filled_qty or 0.0
+    qty = sum(q for q, _ in booked) - applied
+    if qty <= 1e-9 * max(1.0, applied):
+        return None
+    return qty, (sum(q * p for q, p in booked) - applied * (wave.filled_price or 0.0)) / qty
+
+
+def _close_sessions_sold_flat(db: Session) -> list[int]:
+    """The same loss without an audit row: the process died between the SELL and its hook.
+
+    Evidence: an ACTIVE session claims coins, its symbol's position is empty, and the last fill of
+    that symbol is this session's own exit. Emptied any other way (a sale by hand, a write-off) it
+    is not a lost hook and is left as it was."""
+    from app.models import Position
+
+    healed: list[int] = []
+    rows = (
+        db.query(KssSession.id, KssSession.symbol)
+        .outerjoin(Position, Position.symbol == KssSession.symbol)
+        .filter(KssSession.status == SESSION_ACTIVE, KssSession.total_filled_qty > 0,
+                (Position.id.is_(None)) | (Position.quantity <= 0))
+        .all()
+    )
+    for session_id, symbol in rows:
+        last = db.query(Fill).filter(Fill.symbol == symbol).order_by(Fill.id.desc()).first()
+        parts = str(last.source_ref or "").split(":") if last is not None else []
+        if (last is None or last.side != "SELL" or last.pending_order_id is None
+                or parts[:2] != ["pyramid", str(session_id)]
+                or len(parts) != 3 or parts[2] not in _PROFIT_EXITS | _RISK_EXITS):
+            continue
+        order_id, ref, price = last.pending_order_id, last.source_ref, last.price
+        try:
+            with orders._execution_slot(order_id):
+                row = db.get(KssSession, session_id)
+                db.refresh(row)
+                if row.status != SESSION_ACTIVE or row.total_filled_qty <= 0:
+                    continue  # the hook finished while we were looking
+                # Everything it claims is gone, whatever part of it this one fill was.
+                _redeliver(db, row, ref, order_id, row.total_filled_qty, price, flat=True)
+                healed.append(order_id)
+        except Exception:
+            db.rollback()
+            logger.exception("could not close session %s (%s), sold flat", session_id, symbol)
     return healed
 
 

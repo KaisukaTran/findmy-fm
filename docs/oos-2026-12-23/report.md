@@ -6,6 +6,7 @@ Luật quyết định viết và commit trước khi chạy: [preregistration.m
 
 - **Không có bằng chứng chiến lược kiếm được tiền.** Sổ mới trong ba năm: −47% (bi quan) / −20% (lạc quan). BTC: +14%. Tiền mặt: 0%.
 - **Tiêu chí khai tử đã đăng ký KHÔNG đạt theo câu chữ**: sổ lỗ ít hơn rổ altcoin cùng rủi ro. Nhưng rổ đó mất 97%, và sổ cũ mất 82% cũng "qua".
+- **Cập nhật 2026-12-24:** với mô hình đã hiệu chuẩn và có cầu dao, riêng năm 2026 hạn 60 chỉ bớt sụt khoảng 5 điểm, lợi nhuận không khác 180 (+0,6 / +1,4, KTC chứa 0). Xem [frontier-2026-12-24](../frontier-2026-12-24/report.md), báo cáo đó thay cho khuyến nghị dưới đây.
 - **Nên đổi hạn phiên từ 180 về 60 ngày** (bằng chứng VỪA): CAGR +19 điểm [+14; +24], sụt tối đa bớt 16 điểm (bi quan). 90 ngày không giúp.
 - Đó là "bớt tệ", không phải "có lãi": hạn 60 cả kỳ −2% / +33%, và lỗ ở cả 2025 lẫn 2026.
 - ~~Mô phỏng lạc quan hơn sổ thật 17–20 điểm trong ba tháng.~~ **Đính chính 2026-12-24:** khoảng hở đó do mục Q3 chạy sai lịch sử cài đặt của sổ cũ, không do engine; sau khi hiệu chuẩn còn khoảng 4–5 điểm mỗi quý. Xem [calibration-2026-12-24](../calibration-2026-12-24/report.md). Vẫn chỉ nên dùng mô phỏng để so sánh cấu hình.

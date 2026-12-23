@@ -14,9 +14,12 @@ Position is the derived running state per symbol.
 from __future__ import annotations
 
 import logging
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.orm import Session
 
 from app import audit, capital_scale, runtime
@@ -381,17 +384,59 @@ def list_pending(db: Session, status: str | None = None, limit: int = 100, offse
 
 
 # --- decisions ----------------------------------------------------------
+#
+# One order is decided ONCE. The scheduler thread and the API's worker threads each hold their
+# own DB session, and the automated passes read a batch of rows and then spend seconds on the
+# network fetching prices/candles: a decision taken in that window used to be invisible to them
+# (the row was served from the session's identity map), so an order the operator had just
+# approved filled twice and one they had just rejected filled anyway. Two layers close it:
+#   * `_claim` — a conditional UPDATE, so the DATABASE says whether the row is still decidable;
+#   * `_execution_slot` — covers the stretches where a live execution commits mid-way (an
+#     exchange link, a fill booked by a cancel) and the row is legitimately APPROVED on disk
+#     while its order is still going out, plus the fill hook after the fill's own commit.
+
+_ACTIONABLE = (PENDING, APPROVED)
+_executing: set[int] = set()
+_executing_guard = threading.Lock()
+
+
+@contextmanager
+def _execution_slot(order_id: int) -> Iterator[None]:
+    """Hold *order_id* for this thread; ValueError when another one is already deciding it."""
+    with _executing_guard:
+        if order_id in _executing:
+            raise ValueError(f"Order {order_id} is already being executed")
+        _executing.add(order_id)
+    try:
+        yield
+    finally:
+        with _executing_guard:
+            _executing.discard(order_id)
+
+
+def _claim(db: Session, order: PendingOrder, **values) -> None:
+    """Atomically move *order* out of an actionable state, or raise ValueError (writing nothing)
+    when someone else decided it first. No commit: a crash before the caller's own commit rolls
+    the row back to where it was, so a claim can never strand an order. APPROVED stays claimable
+    — a row left there by an older crash must remain approvable by hand."""
+    won = db.execute(
+        update(PendingOrder)
+        .where(PendingOrder.id == order.id, PendingOrder.status.in_(_ACTIONABLE))
+        .values(decided_at=utcnow(), **values)
+        .execution_options(synchronize_session=False)
+    ).rowcount
+    db.refresh(order)
+    if not won:
+        raise ValueError(f"Order {order.id} is not actionable (status={order.status})")
 
 
 def reject_order(
     db: Session, order_id: int, reason: str = "", reviewer: str | None = None
 ) -> PendingOrder:
-    order = _get_pending(db, order_id)
-    order.status = REJECTED
-    order.reject_reason = reason
-    order.reviewer = reviewer
-    order.decided_at = utcnow()
-    db.commit()
+    with _execution_slot(order_id):
+        order = _get_pending(db, order_id)
+        _claim(db, order, status=REJECTED, reject_reason=reason, reviewer=reviewer)
+        db.commit()
     db.refresh(order)
     return order
 
@@ -412,9 +457,14 @@ def approve_all(db: Session, reviewer: str | None = "dashboard") -> list[int]:
 def reject_all(db: Session, reason: str = "", reviewer: str | None = "dashboard") -> list[int]:
     """Reject every currently pending order. Returns rejected ids."""
     ids = [o.id for o in db.query(PendingOrder).filter(PendingOrder.status == PENDING).all()]
+    done = []
     for oid in ids:
-        reject_order(db, oid, reason=reason, reviewer=reviewer)
-    return ids
+        try:
+            reject_order(db, oid, reason=reason, reviewer=reviewer)
+            done.append(oid)
+        except ValueError:  # decided by someone else since the query — keep going
+            continue
+    return done
 
 
 def auto_approve_by_policy(db: Session) -> list[int]:
@@ -954,7 +1004,18 @@ def approve_order(
     Human reviewer 'dashboard' is never blocked, whatever `freeze_blocks` would say.
     ``fill_price`` (paper touch model only): the price a 1-minute candle handed this LIMIT —
     the simulated fill takes it as-is (maker fee, no slippage). Ignored on the live path.
+
+    Raises ValueError when the order was decided elsewhere (see `_claim`) — it never fills twice
+    and a rejected order never fills.
     """
+    with _execution_slot(order_id):
+        return _approve_in_slot(db, order_id, reviewer, fill_price)
+
+
+def _approve_in_slot(
+    db: Session, order_id: int, reviewer: str | None, fill_price: float | None,
+) -> Fill:
+    """`approve_order`'s body; the caller holds the order's execution slot."""
     from app.circuit import AUTO_REVIEWERS  # lazy — circuit imports portfolio which is fine
     order = _get_pending(db, order_id)
     # The freeze stops NEW RISK, never an exit. This check had no side condition, so a frozen
@@ -969,15 +1030,14 @@ def approve_order(
     # both BEFORE any state change (cash cap, status) so a refusal leaves the order as queued.
     _refuse_if_market_halted(db, order)
     _refuse_if_not_marketable(db, order, reviewer, fill_price)
-    # HARD cash floor: partial-fill a BUY down to available cash (or reject) BEFORE any state
-    # change, so cash can never go negative and a reject leaves the order untouched (PENDING).
-    _apply_cash_cap(db, order)
-    order.status = APPROVED
-    order.reviewer = reviewer
-    order.decided_at = utcnow()
-    db.flush()
+    # Everything above may have waited on the network: only the database can say whether the row
+    # is still ours to execute.
+    _claim(db, order, status=APPROVED, reviewer=reviewer)
 
     try:
+        # HARD cash floor: partial-fill a BUY down to available cash (or refuse) BEFORE anything
+        # is sent, so cash can never go negative; a refusal puts the order back as it was.
+        _apply_cash_cap(db, order)
         fill = _execute(db, order, fill_price=fill_price)
     except ExitUnsellable:
         # Nothing on the venue to sell, ever — re-queuing would only re-run the same refusal
@@ -1682,6 +1742,12 @@ def _place_resting(db: Session, order: PendingOrder) -> bool:
     from app import execution
     from app.data.providers import live_provider
 
+    # The pass places its batch one venue call at a time, so the operator can have rejected this
+    # row since it was loaded; placing it anyway would leave it live until the next pass.
+    db.refresh(order)
+    if order.status != PENDING:
+        return False
+
     if order.side == "BUY":
         if order.auto_veto or freeze_blocks(db, order):
             return False
@@ -1970,6 +2036,9 @@ def _get_pending(db: Session, order_id: int) -> PendingOrder:
     order = db.get(PendingOrder, order_id)
     if order is None:
         raise ValueError(f"Order {order_id} not found")
-    if order.status not in (PENDING, APPROVED):
+    if order in db.dirty:
+        db.flush()  # autoflush is off, and the refresh below would drop the caller's edits
+    db.refresh(order)  # never decide on the identity map's copy — another session may have acted
+    if order.status not in _ACTIONABLE:
         raise ValueError(f"Order {order_id} is not actionable (status={order.status})")
     return order

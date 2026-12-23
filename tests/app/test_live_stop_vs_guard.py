@@ -174,3 +174,15 @@ def test_the_hard_stop_is_not_suppressed_by_a_resting_stop(db, venue):
     db.expire_all()
     assert venue.sent == [("SELL", "MARKET", 3.0)]
     assert row.status == "stopped"
+
+
+def test_a_trail_deferred_below_cost_takes_its_stop_down(db, venue):
+    """K-2 disarms the trail; the stop it left on the venue would lock the coins the take-profit
+    needs next."""
+    row, stop = _armed(db, venue)
+    venue.price = 95.0
+    service.run_position_guard(db)
+    db.expire_all()
+    assert not any(s[1] == "MARKET" for s in venue.sent)
+    assert "STOP1" not in venue.locks
+    assert (row.status, row.tp_trail_floor, stop.status) == ("active", 0.0, REJECTED)

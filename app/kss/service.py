@@ -2504,6 +2504,14 @@ def _trail_after_tp(db: Session, row: KssSession, price: float) -> bool:
     row.peak_price = peak
     row.trail_sl_price = stop
     if price <= stop:
+        if not _tp_clears_cost(db, row.symbol, price):
+            # K-2: price gapped (or the app was down) straight through the floor to below the true
+            # cost + fees. This channel exists to LOCK a profit; there is none left to lock, so
+            # defer like every other take-profit. Deferring by DISARMING, not by holding on: an
+            # armed session is skipped by the hard-SL net and the slow cycle's exits alike, and a
+            # deferred take-profit must never suppress a risk exit. The session is an ordinary one
+            # again from this very tick, and arms anew if price makes it back to the target.
+            return _disarm_trail_below_cost(db, row, price, stop)
         _queue_dynamic_exit(db, row, "tp", price)
         audit.log(db, "scheduler", "tp_trail_exit", entity=f"kss:{row.id}", symbol=row.symbol,
                   price=round(price, 8), stop=round(stop, 8),
@@ -2516,6 +2524,27 @@ def _trail_after_tp(db: Session, row: KssSession, price: float) -> bool:
     # burned on an order that never had a chance to work.
     _maintain_live_stop(db, row, price)
     return True
+
+
+def _disarm_trail_below_cost(db: Session, row: KssSession, price: float, stop: float) -> bool:
+    """Drop an armed take-profit-then-trail whose exit would break K-2 (see ``_trail_after_tp``).
+    Returns that function's answer: False, the caller's other exits (the hard SL first) own this
+    tick — or True when taking the venue-side stop down revealed it had filled after all."""
+    resting = _live_stop_row(db, row.id)  # live + knob only; its limit was gapped through
+    if resting is not None and resting.exchange_order_id and orders._cancel_resting(db, resting):
+        if resting.status == models.PENDING:
+            resting.status = models.REJECTED
+            resting.reviewer = "live-stop"
+            resting.reject_reason = "resting-stop: trail disarmed below cost"
+            resting.decided_at = utcnow()
+        if row.status != SESSION_ACTIVE or row.total_filled_qty <= 0:
+            return True
+    audit.log(db, "scheduler", "tp_deferred", entity=f"kss:{row.id}", symbol=row.symbol,
+              price=round(price, 8), stop=round(stop, 8), floor=round(row.tp_trail_floor, 8),
+              via="tp_trail_disarmed")
+    row.tp_trail_floor = 0.0
+    row.trail_sl_price = 0.0
+    return False
 
 
 def _resting_tp_rows(db: Session) -> list[PendingOrder]:

@@ -37,6 +37,7 @@ from scripts.capital_portfolio_study import (
     _sizing_equity,
     _targets,
     _waves_touched,
+    _windows_until,
     full_ladder_cost,
     repay_backstop,
     run_portfolio,
@@ -1070,3 +1071,26 @@ class TestWarmupIsListingAgeInDaysOnHourlyBars:
         open_n = [r["open_n"] for r in rep["equity_curve"]]
         assert open_n[:24] == [0] * 24   # 1d path unchanged: idx >= warmup, listing ignored
         assert open_n[24:] == [2] * 6
+
+
+class TestReportingWindowEnd:
+    """`windows_until` moves only the two open-ended reporting windows, never the simulation."""
+
+    def _run(self, **kw):
+        ts0 = 1782864000000  # 2026-07-01
+        bars = _bars(60, 100.0, lambda i, o: o * (1.01 if i % 3 else 0.985), ts0)
+        cfg = _make_cfg(True, capital=1000.0, gate="cashflow", wave0_usd=20.0, max_waves=5, warmup=1)
+        return run_portfolio({"XUSDT": bars}, cfg, **kw)
+
+    def test_default_ends_at_the_historical_date_and_later_end_sees_later_bars(self):
+        old, new = self._run(), self._run(windows_until="2026-08-20")
+        for key in ("post_2025_10_10", "recent_2026"):
+            assert old["windows"][key] != new["windows"][key]
+        assert {k: v for k, v in old.items() if k != "windows"} == \
+            {k: v for k, v in new.items() if k != "windows"}
+        assert old["windows"]["y2022"] == new["windows"]["y2022"]
+
+    def test_window_end_from_the_run_end_never_moves_earlier(self):
+        assert _windows_until(None) == "2026-07-31"
+        assert _windows_until(1785369600000) == "2026-07-31"     # 2026-07-30
+        assert _windows_until(1797897600000) == "2026-12-22"

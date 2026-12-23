@@ -26,6 +26,10 @@ necessarily shipped behavior.
 
 Plans for shipped features are not kept here — progress lives in the project's working memory.
 
+## Studies
+
+- [oos-2026-12-23/report.md](oos-2026-12-23/report.md) — out-of-sample replay 2024-01 → 2026-12-22: session deadline, edge vs altcoin beta, calibration against the real paper book, D3 (Vietnamese).
+
 ## Configuration
 
 The canonical configuration reference is [`.env.example`](../.env.example) at the

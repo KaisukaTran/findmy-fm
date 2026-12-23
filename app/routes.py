@@ -47,6 +47,7 @@ from app import (
     orders,
     pnlcal,
     portfolio,
+    price_watch,
     runtime,
     savings,
     scanner,
@@ -178,7 +179,7 @@ _PROCESS_STARTED_AT = utcnow()
 # ~100 other sync routes. A network blip leaves dashboard partials blocked in ccxt (20 s timeout
 # each), the pool fills, and /health queued behind them - the external watchdog saw "unreachable"
 # twice and killed an app that was still completing its cycles (7 restarts in 70 min on 16/10).
-# The body below reads only in-memory scheduler state, settings and execution.credentials_ok():
+# The body below reads only in-memory scheduler/price-watch state, settings and credentials_ok():
 # no DB, no network, no lock - so it is safe to run directly on the event loop. KEEP IT THAT WAY:
 # anything blocking added here must go through anyio.to_thread with its own small limiter.
 @api_router.get("/health")
@@ -279,6 +280,7 @@ async def health():
             elif guard_stalled:
                 stall_reason = "guard_stalled"
 
+    feed = price_watch.snapshot()
     return {
         "status": "ok",
         "scheduler_running": scheduler_running,
@@ -294,6 +296,11 @@ async def health():
         "stalled": stall_reason is not None,
         "stall_reason": stall_reason,
         "credentials_ok": execution.credentials_ok(),
+        # Informational ONLY - must never feed `stalled`: the watchdog restarts the app on that,
+        # and a restart cannot fix an exchange outage, only loop through it.
+        "price_feed_ok": feed["price_feed_ok"],
+        "unpriced_positions": feed["unpriced_positions"],
+        "oldest_price_sec": feed["oldest_price_sec"],
     }
 
 
@@ -520,6 +527,7 @@ def _automation_state(db: Session) -> dict:
         "ta_external": settings.ta_external_enabled,
         "live_trading": settings.live_trading,
         "live_keys": execution.live_key_present(),
+        **price_watch.snapshot(),
     }
 
 

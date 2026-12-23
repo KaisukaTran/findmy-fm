@@ -134,6 +134,16 @@ def non_trading_bases() -> set[str]:
         return set()
 
 
+def known_non_trading_bases() -> set[str]:
+    """``non_trading_bases`` without any network or lock, from what the last scan loaded (see
+    ``CcxtProvider.known_non_trading_bases``). For display/alerts. Never raises."""
+    try:
+        return set(live_provider().known_non_trading_bases())
+    except Exception as exc:
+        logger.debug("known market status unavailable: %s", exc)
+        return set()
+
+
 def get_exchange_info(symbol: str) -> dict:
     """Return lot-size/precision info for a symbol; cached; safe defaults on failure."""
     if symbol in _exchange_info_cache:

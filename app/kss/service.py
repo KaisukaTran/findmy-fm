@@ -17,7 +17,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app import audit, models, orders
+from app import audit, models, orders, price_watch
 from app.clock import utcnow
 from app.kss import dynamic_exit, pyramid_up
 from app.kss.pyramid import PyramidSession, PyramidSessionStatus, WaveInfo
@@ -2881,12 +2881,14 @@ def run_position_guard(db: Session) -> dict:
               .all())
     dyn = settings.kss_dynamic_tp_enabled
     exited: list[int] = []
+    held = {s.symbol for s in active}
+    prices: dict[str, float] = {}
     # try/finally: queued exit SELLs are force-filled even when something above raises - they
     # used to wait for the next tick (O4), and an exit is never to be slowed. A failure of the
     # price fetch still propagates, so the scheduler's last-guard stamp stays stale.
     try:
         if active:
-            prices = get_current_prices(list({s.symbol for s in active}), force=True)  # bypass TTL cache
+            prices = get_current_prices(list(held), force=True)  # bypass TTL cache
             for row in active:
                 # One bad row used to abort this loop: every later session's hard SL went
                 # unchecked for the tick. Per-session unit, committed on its own (O4).
@@ -2903,6 +2905,7 @@ def run_position_guard(db: Session) -> dict:
                     _session_eval_failed(db, sid, sym, "guard", exc)
     finally:
         _force_fill_queued_exits(db)
+        price_watch.observe(held, prices)  # memory only; the alert goes out on its own loop
     return {"checked": len(active), "exited": exited}
 
 

@@ -48,6 +48,7 @@ def _live(monkeypatch, venue, *, maker=True):
     monkeypatch.setattr(execution, "cancel_live_order", venue.cancel)
     monkeypatch.setattr(settings, "maker_orders", maker)
     monkeypatch.setattr(settings, "auto_trade", True)
+    monkeypatch.setattr(orders, "get_current_prices", lambda syms: {"DOT": 0.834})
     return venue
 
 

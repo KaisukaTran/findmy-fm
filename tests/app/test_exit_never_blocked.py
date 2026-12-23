@@ -36,7 +36,7 @@ def _order(db, side: str, **kw) -> PendingOrder:
 
 
 def test_a_frozen_breaker_does_not_block_an_exit(db, monkeypatch):
-    monkeypatch.setattr("app.market.get_current_prices", lambda syms: {"SOL": 100.0})
+    monkeypatch.setattr("app.orders.get_current_prices", lambda syms: {"SOL": 100.0})
     runtime.freeze(db, "test freeze")
     sell = _order(db, "SELL")
 
@@ -46,7 +46,7 @@ def test_a_frozen_breaker_does_not_block_an_exit(db, monkeypatch):
 
 
 def test_a_frozen_breaker_still_blocks_new_exposure(db, monkeypatch):
-    monkeypatch.setattr("app.market.get_current_prices", lambda syms: {"SOL": 100.0})
+    monkeypatch.setattr("app.orders.get_current_prices", lambda syms: {"SOL": 100.0})
     runtime.freeze(db, "test freeze")
     buy = _order(db, "BUY", source_ref="pyramid:1:wave:0")
 
@@ -55,7 +55,7 @@ def test_a_frozen_breaker_still_blocks_new_exposure(db, monkeypatch):
 
 
 def test_a_human_is_never_blocked(db, monkeypatch):
-    monkeypatch.setattr("app.market.get_current_prices", lambda syms: {"SOL": 100.0})
+    monkeypatch.setattr("app.orders.get_current_prices", lambda syms: {"SOL": 100.0})
     runtime.freeze(db, "test freeze")
     buy = _order(db, "BUY", source_ref="pyramid:1:wave:0")
 

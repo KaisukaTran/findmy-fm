@@ -42,6 +42,7 @@ def _live(monkeypatch):
     monkeypatch.setattr(settings, "live_max_order_notional", 100_000.0)
     monkeypatch.setattr(settings, "maker_orders", False)
     monkeypatch.setattr("app.data.providers.live_provider", lambda: _StubProvider())
+    monkeypatch.setattr(orders, "get_current_prices", lambda syms: {"SOL": 100.0})
 
 
 def _session(db, **kw) -> KssSession:

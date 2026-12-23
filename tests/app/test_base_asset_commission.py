@@ -51,6 +51,7 @@ def _live(monkeypatch, venue):
     monkeypatch.setattr("app.data.providers.live_provider",
                         lambda: type("P", (), {"pair": staticmethod(lambda s: f"{s}/USDT")})())
     monkeypatch.setattr(execution, "place_live_order", venue.place)
+    monkeypatch.setattr(orders, "get_current_prices", lambda syms: {"EIGEN": 0.19})
     return venue
 
 

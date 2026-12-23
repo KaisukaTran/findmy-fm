@@ -195,9 +195,7 @@ def test_fill_executed_at_falls_back_to_now_for_a_future_timestamp(db, monkeypat
 def test_paper_fill_keeps_the_default_executed_at(db, monkeypatch):
     """The synchronous paper path (`_paper_execute`) never touches `filled_at_ms` — it keeps
     today's behaviour (the column default, current time)."""
-    from app import market
-
-    monkeypatch.setattr(market, "get_current_prices", lambda syms: {"SOL": 100.0})
+    monkeypatch.setattr(orders, "get_current_prices", lambda syms: {"SOL": 100.0})
     order, _ = orders.queue_order(
         db, symbol="SOL", side="BUY", quantity=1.0, price=0.0, order_type="MARKET",
     )

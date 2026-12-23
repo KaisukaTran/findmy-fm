@@ -69,7 +69,7 @@ def test_a_frozen_breaker_still_lets_an_exit_through_on_mtm_drawdown(db, monkeyp
     _world(monkeypatch, equity=6200.0, realized_dd=1.0)
     _snap(db, T0, 7327.0)
     assert circuit.evaluate(db)["frozen"] is True
-    monkeypatch.setattr("app.market.get_current_prices", lambda syms: {"SOL": 100.0})
+    monkeypatch.setattr("app.orders.get_current_prices", lambda syms: {"SOL": 100.0})
     sell = PendingOrder(symbol="SOL", side="SELL", order_type="MARKET", quantity=1.0, price=0.0,
                         source="kss", source_ref="pyramid:1:sl", status=PENDING)
     db.add(sell)

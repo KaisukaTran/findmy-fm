@@ -305,6 +305,16 @@ def test_check_ip_change_is_throttled_to_once_per_interval(db, monkeypatch):
     assert calls == [1]
 
 
+def test_check_ip_change_runs_on_a_freshly_booted_machine(db, monkeypatch):
+    """time.monotonic() counts from boot: 5s of uptime must not read as 'checked 5s ago'."""
+    monkeypatch.setattr(settings, "live_trading", True)
+    monkeypatch.setattr(scheduler.time, "monotonic", lambda: 5.0)
+
+    scheduler.check_ip_change(db, lookup=lambda: "5.5.5.5")
+
+    assert runtime.get(db, scheduler.RUNTIME_KEY_LAST_PUBLIC_IP) == "5.5.5.5"
+
+
 def test_run_cycle_actually_persists_the_ip_when_live(db, monkeypatch):
     """Wiring check: run_cycle must really call check_ip_change, not just have it exist
     unused (the exact anti-pattern `classify_rate_error` had before `note_rate_error` wired it

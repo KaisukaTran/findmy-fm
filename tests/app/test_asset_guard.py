@@ -228,6 +228,13 @@ def test_stale_audit_is_debounced(db):
     assert db.query(AuditLog).filter_by(action="asset_guard_stale").count() == 1
 
 
+def test_first_stale_audit_is_written_on_a_freshly_booted_machine(db, monkeypatch):
+    """time.monotonic() counts from boot: 5s of uptime must not read as 'audited 5s ago'."""
+    monkeypatch.setattr(asset_guard.time, "monotonic", lambda: 5.0)
+    asset_guard.blocked_reason(db, "AVA")
+    assert db.query(AuditLog).filter_by(action="asset_guard_stale").count() == 1
+
+
 def test_outage_keeps_last_good_snapshot(db, monkeypatch):
     _seed_fresh_snapshot(db)
     assert asset_guard.blocked_reason(db, "AVA") == "monitoring"
@@ -987,12 +994,14 @@ def test_opus_buy_refuses_flagged_symbol(db, monkeypatch):
 
 
 def test_opus_buy_allows_clean_symbol(db, monkeypatch):
-    from app import market
+    from app import market, orders
     from app.orchestrator import brain, policy
     from app.orchestrator.models import OpusPosition
 
     _seed_fresh_snapshot(db)
     monkeypatch.setattr(market, "get_current_prices", lambda syms: {"BTC": 100.0})
+    # app.orders holds its own reference to the function, so it needs its own stub.
+    monkeypatch.setattr(orders, "get_current_prices", lambda syms: {"BTC": 100.0})
     monkeypatch.setattr(
         brain, "_candidates",
         lambda db, k=25: [{"symbol": "BTC", "decision": "trade", "consensus": 80,

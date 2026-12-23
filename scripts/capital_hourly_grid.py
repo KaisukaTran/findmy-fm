@@ -80,7 +80,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from app import costengine  # noqa: E402
-from scripts.capital_portfolio_study import Config, _to_ts, run_portfolio  # noqa: E402
+from scripts.capital_portfolio_study import Config, _to_ts, _windows_until, run_portfolio  # noqa: E402
 from scripts.ladder_panel_study import to_candles  # noqa: E402
 from scripts.liquidity_tier_study import load  # noqa: E402
 
@@ -178,7 +178,8 @@ def _year_slice(rep: dict, year: str) -> dict:
 
 def _run_one(job: tuple[str, Config]) -> tuple[str, dict]:
     label, cfg = job
-    rep = run_portfolio(_SERIES, cfg, _SINCE_TS, _UNTIL_TS, listing_ts=_LISTING)
+    rep = run_portfolio(_SERIES, cfg, _SINCE_TS, _UNTIL_TS, listing_ts=_LISTING,
+                        windows_until=_windows_until(_UNTIL_TS))
     t = rep["totals"]
     row = {k: t.get(k) for k in TOTAL_KEYS}
     row["ended_below_start_capital"] = 1.0 if t["ended_below_start_capital"] else 0.0

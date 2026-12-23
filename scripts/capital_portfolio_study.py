@@ -112,6 +112,11 @@ from scripts.liquidity_tier_study import load  # noqa: E402
 # ---------------------------------------------------------------------------------------------
 
 
+# End of the dataset every study before 2026-12-23 ran on, and so the end of the two open-ended
+# reporting windows. Pass `windows_until` to run_portfolio when the data goes further.
+WINDOWS_UNTIL = "2026-07-31"
+
+
 @dataclass
 class Config:
     """Every knob a single run needs. One `Config` = one (capital, gate, bound) combination."""
@@ -849,6 +854,12 @@ def _date_str(ts: int) -> str:
     return datetime.fromtimestamp(ts / 1000, timezone.utc).strftime("%Y-%m-%d")
 
 
+def _windows_until(until_ts: int | None) -> str:
+    """Reporting-window end for a run that stops at `until_ts`: never earlier than the historical
+    default, so a run on the old dataset (or without --until) reports exactly what it used to."""
+    return WINDOWS_UNTIL if until_ts is None else max(WINDOWS_UNTIL, _date_str(until_ts))
+
+
 def _detect_bars_per_day(all_ts: list[int]) -> float:
     """How many bars make up one calendar day, from the data's own spacing. 1.0 for daily bars
     (every `brake_universe_lookback`/crash-release "1 bar" call site was written assuming this),
@@ -912,7 +923,8 @@ def universe_breadth(series: dict[str, list[dict]], drop_pct: float, lookback: i
 def run_portfolio(series: dict[str, list[dict]], cfg: Config,
                    since_ts: int | None = None, until_ts: int | None = None,
                    breadth: dict[int, float] | None = None,
-                   listing_ts: dict[str, int] | None = None) -> dict:
+                   listing_ts: dict[str, int] | None = None,
+                   windows_until: str = WINDOWS_UNTIL) -> dict:
     """One full day-by-day replay for one (capital, gate, bound) combination.
 
     `series` holds each symbol's FULL candle history (so `--warmup` counts real prior bars, not
@@ -924,6 +936,9 @@ def run_portfolio(series: dict[str, list[dict]], cfg: Config,
     the 1d table). On such bars `cfg.warmup` is a listing age in CALENDAR DAYS measured from it
     (falling back to the symbol's first bar in `series`). Ignored on daily bars, where `warmup`
     stays a bar count -- byte-identical to every run before 2026-09-29.
+
+    `windows_until`: end date of the two open-ended reporting windows (`post_2025_10_10`,
+    `recent_2026`). Reporting only; the default keeps every earlier study's numbers.
     """
     ts_index: dict[str, dict[int, int]] = {
         sym: {c["ts"]: i for i, c in enumerate(bars)} for sym, bars in series.items()
@@ -1203,7 +1218,16 @@ def run_portfolio(series: dict[str, list[dict]], cfg: Config,
         else:
             equity_daily[-1] = row
 
-    return _build_report(cfg, ledger, open_sessions, equity_daily, monthly, closed_log, ladder_cost)
+    report = _build_report(cfg, ledger, open_sessions, equity_daily, monthly, closed_log, ladder_cost)
+    if windows_until != WINDOWS_UNTIL:
+        report["windows"] |= _open_ended_windows(equity_daily, ledger, windows_until)
+    return report
+
+
+def _open_ended_windows(equity_curve: list[dict], ledger: Ledger, until: str) -> dict:
+    log = ledger.external_draw_log
+    return {"post_2025_10_10": window_stats(equity_curve, log, "2025-10-10", until),
+            "recent_2026": window_stats(equity_curve, log, "2026-01-01", until)}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1297,8 +1321,7 @@ def _build_report(cfg: Config, ledger: Ledger, open_sessions: dict[str, SessionS
     windows = {
         "y2022": window_stats(equity_curve, ledger.external_draw_log, "2022-01-01", "2022-12-31"),
         "crash_2025q4": window_stats(equity_curve, ledger.external_draw_log, "2025-10-01", "2025-12-31"),
-        "post_2025_10_10": window_stats(equity_curve, ledger.external_draw_log, "2025-10-10", "2026-07-31"),
-        "recent_2026": window_stats(equity_curve, ledger.external_draw_log, "2026-01-01", "2026-07-31"),
+        **_open_ended_windows(equity_curve, ledger, WINDOWS_UNTIL),
     }
 
     # External draws, aggregated by month (the raw per-fill log can run to thousands of rows
@@ -1445,7 +1468,8 @@ def _init_worker(series: dict[str, list[dict]], since_ts: int | None, until_ts: 
 
 def _run_job(cfg: Config) -> tuple[str, dict]:
     t0 = time.time()
-    report = run_portfolio(_WORKER_SERIES, cfg, _WORKER_SINCE_TS, _WORKER_UNTIL_TS)
+    report = run_portfolio(_WORKER_SERIES, cfg, _WORKER_SINCE_TS, _WORKER_UNTIL_TS,
+                           windows_until=_windows_until(_WORKER_UNTIL_TS))
     print(f"  {cfg.label():34}  ({time.time() - t0:,.1f}s)  "
           f"realized {report['totals']['realized_usd']:+,.0f}$  "
           f"equity {report['totals']['final_equity']:+,.0f}$  "

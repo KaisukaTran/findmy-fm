@@ -230,6 +230,10 @@ KSS_SETTING_FIELDS: dict[str, Callable[..., object]] = {
     "runner_shadow_slip_pct": float,
 }
 
+# Knobs whose VALUE may carry a credential (a heartbeat URL usually embeds a private token). A
+# change is recorded, the value never is. Every str knob is classified by a test.
+KSS_SECRET_FIELDS: frozenset[str] = frozenset({"heartbeat_url"})
+
 # ---------------------------------------------------------------------------
 # Generic KV helpers
 # ---------------------------------------------------------------------------
@@ -392,7 +396,21 @@ _KSS_ENUM_VALIDATORS: dict[str, set[str]] = {
 }
 
 
-def set_kss_settings(db: Session, values: dict) -> dict:
+def apply_kss_setting(db: Session, key: str, value: object, actor: str) -> None:
+    """Put one KSS knob in force and persist it. The ONLY writer of ``kss:<field>`` keys, so every
+    change leaves one audit row (action ``setting_changed``: key, old, new) that the scoreboard
+    turns into a timeline. An unchanged value leaves none."""
+    from app import audit
+
+    old = getattr(settings, key)
+    setattr(settings, key, value)
+    if old != value:
+        detail = {"redacted": True} if key in KSS_SECRET_FIELDS else {"old": old, "new": value}
+        audit.log(db, actor, "setting_changed", entity=key, key=key, **detail)
+    set(db, f"kss:{key}", value)  # commits the audit row with it
+
+
+def set_kss_settings(db: Session, values: dict, actor: str = "dashboard") -> dict:
     """Update + persist the master KSS knobs (applied to NEW sessions). Returns the new set."""
     for key, cast in KSS_SETTING_FIELDS.items():
         if values.get(key) is None:
@@ -415,8 +433,7 @@ def set_kss_settings(db: Session, values: dict) -> dict:
 
             if outbound_url_problem(val, resolve=False):
                 continue  # SSRF guard: non-https / local / private target — never stored
-        setattr(settings, key, val)
-        set(db, f"kss:{key}", val)
+        apply_kss_setting(db, key, val, actor)
     return kss_settings(db)
 
 

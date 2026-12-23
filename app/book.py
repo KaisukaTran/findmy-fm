@@ -30,8 +30,6 @@ logger = logging.getLogger(__name__)
 
 ACTOR, ACTION = "book", "start"
 _FLAT_USD = 0.01                       # below this a snapshot counts as "no position, no P&L"
-# Never copied into the audit row / scoreboard: a heartbeat URL usually embeds a private token.
-_CONFIG_EXCLUDE = frozenset({"heartbeat_url"})
 
 
 class BookAlreadyMarked(RuntimeError):
@@ -44,7 +42,7 @@ def hour_floor(dt: datetime) -> datetime:
 
 def effective_config(db: Session) -> dict:
     """The KSS runtime settings in force in this process, without anything secret-like."""
-    return {k: v for k, v in runtime.kss_settings(db).items() if k not in _CONFIG_EXCLUDE}
+    return {k: v for k, v in runtime.kss_settings(db).items() if k not in runtime.KSS_SECRET_FIELDS}
 
 
 def _latest_marker(db: Session) -> dict | None:

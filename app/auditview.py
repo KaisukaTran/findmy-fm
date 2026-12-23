@@ -142,6 +142,10 @@ def render(row: AuditLog) -> dict:
     elif a == "circuit" and act == "reset":
         cat, sev, icon = RISK, "good", "🔓"
         msg = "Circuit-breaker được gỡ băng thủ công"
+    elif act == "setting_changed":
+        cat, sev, icon = SYSTEM, "info", "⚙️"
+        change = " (giá trị ẩn)" if d.get("redacted") else f": {d.get('old')} → {d.get('new')}"
+        msg = f"Đổi cài đặt {row.entity or '?'}{change} ({a})"
     # --- system / noise ---
     elif act in ("skipped_cooldown", "skipped_concentration", "skipped_opus_owned", "skipped_cap",
                  "skipped_entry_timing", "skipped_rel_strength", "skipped_mae_quartile"):

@@ -13,6 +13,7 @@ What each number means: docs/scoreboard.md.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from datetime import datetime, timedelta
@@ -221,6 +222,28 @@ def _config_changes(then: dict, current: dict) -> list[dict]:
             if k in current and current[k] != v]
 
 
+def _config_timeline(db: Session, start: datetime | None) -> list[dict]:
+    """Every KSS setting change since the book started, oldest first. The value of a secret-bearing
+    setting is never returned, whatever its row holds."""
+    if start is None:
+        return []
+    rows = (
+        db.query(AuditLog)
+        .filter(AuditLog.action == "setting_changed", AuditLog.created_at >= start)
+        .order_by(AuditLog.id)
+    )
+    out = []
+    for r in rows:
+        try:
+            d = json.loads(r.detail or "{}")
+        except ValueError:
+            d = {}
+        hidden = bool(d.get("redacted")) or r.entity in runtime.KSS_SECRET_FIELDS
+        out.append({"at": _iso(r.created_at), "key": r.entity, "by": r.actor, "redacted": hidden,
+                    "from": None if hidden else d.get("old"), "to": None if hidden else d.get("new")})
+    return out
+
+
 # --- the board -------------------------------------------------------------
 
 
@@ -286,6 +309,7 @@ def build(db: Session, now: datetime | None = None) -> dict:
 
     current_config = book.effective_config(db)
     changes = _config_changes(marker["config"], current_config) if marker else []
+    timeline = _config_timeline(db, start)
     hours = _missing_hours(snaps, start, now) if start is not None else {
         "expected_hours": 0, "missing_hours": 0}
     breaker = breaker_view(db, now)
@@ -315,7 +339,10 @@ def build(db: Session, now: datetime | None = None) -> dict:
             "git_sha": marker["git_sha"] if marker else None,
             "config": marker["config"] if marker else current_config,
             "config_is": "book_start" if marker else "current_settings",
+            # Net difference start -> now; the timeline is every step on the way.
             "config_changes": changes,
+            "config_timeline": timeline,
+            "config_change_count": len(timeline),
         },
         "nav": {
             "value": nav, "start_capital": capital, "net_deposits": contributed - capital,
@@ -409,6 +436,8 @@ def telegram_text(db: Session) -> str:
         f"Đóng do hết hạn: {dl['count']} · {_usd(dl['realized'])}",
         f"{_breaker_text(brk)} · tổng {fmt_duration(brk['total_frozen_days'])} từ đầu sổ",
         f"Thiếu {q['missing_hours']}/{q['expected_hours']} giờ dữ liệu",
+        *([f"⚙️ Cài đặt đã đổi {bk['config_change_count']} lần từ đầu sổ"]
+          if bk["config_change_count"] else []),
         *(f"⚠️ {n}" for n in q["notes"]),
         f"Win-rate {'—' if wr['pct'] is None else format(wr['pct'], '.0f') + '%'} chỉ đếm lệnh BÁN "
         f"({wr['wins']}/{wr['wins'] + wr['losses']}); còn mở {op['count']} phiên, "

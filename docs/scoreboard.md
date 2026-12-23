@@ -46,7 +46,19 @@ python scripts/mark_book_start.py --at 2026-12-24T00:00:00+07:00   # a book alre
 
 This adds one audit row (actor `book`, action `start`) with the start time, `ACCOUNT_EQUITY`, the
 KSS settings in force and the git commit. The panel then shows the settings the book started with
-and lists any that changed since. `heartbeat_url` is left out because it can contain a token.
+and what changed since. `heartbeat_url` is left out because it can contain a token.
+
+## Settings changed during a book
+
+Every change of a KSS setting, from the dashboard, the API or autotune, adds one audit row: action
+`setting_changed`, the actor, the key, the old and the new value. For `heartbeat_url` the row says
+only that it changed. The panel shows how many changes there were since the book started and lists
+them with their times; the JSON has them in `book.config_timeline`. Split the measurement at those
+times: results before and after a change belong to different settings.
+
+A value that differs from the start without such a row (an edit of `.env`, or a change made before
+this was added) is listed as changed at an unknown time. Switches that are not KSS settings
+(full-auto, auto-trade, auto-approve, consensus weights) are not in the timeline.
 
 With `--at`, the settings and commit stored are those at the moment you run the script, not those at
 the start time. Run it before changing any setting.

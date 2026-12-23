@@ -62,7 +62,14 @@
 </table></div>
 
 <p class="muted fs-12 mt-6">
-  {{ 'Cài đặt lúc bắt đầu sổ' if s.book.config_is == 'book_start' else 'Cài đặt hiện tại (không rõ lúc bắt đầu sổ)' }}:
+  {{ 'Cài đặt lúc bắt đầu sổ' if s.book.config_is == 'book_start' else 'Cài đặt hiện tại (không rõ lúc bắt đầu sổ)' }}{% if s.book.config_change_count %} — đã đổi {{ s.book.config_change_count }} lần {{ 'từ đó' if s.book.config_is == 'book_start' else 'từ đầu sổ' }}{% endif %}:
   TP {{ s.book.config.scan_tp_pct }}% · bước {{ s.book.config.scan_distance_pct }}% · {{ s.book.config.scan_max_waves }} sóng · SL {{ s.book.config.sl_pct }}% · hạn {{ s.book.config.deadline_days }} ngày · tối đa {{ s.book.config.max_concurrent_sessions }} phiên{% if s.book.git_sha %} · git {{ s.book.git_sha[:7] }}{% endif %}
-  {% if s.book.config_changes %}<br />⚠️ Đã đổi {{ s.book.config_changes | length }} cài đặt từ đầu sổ: {% for c in s.book.config_changes %}{{ c.key }} {{ c.from }} → {{ c.to }}{{ '' if loop.last else '; ' }}{% endfor %}{% endif %}
+  {% set logged = s.book.config_timeline | map(attribute='key') | list %}
+  {% set untimed = s.book.config_changes | rejectattr('key', 'in', logged) | list %}
+  {% if untimed %}<br />⚠️ Khác lúc bắt đầu sổ, không rõ lúc đổi: {% for c in untimed %}{{ c.key }} {{ c.from }} → {{ c.to }}{{ '' if loop.last else '; ' }}{% endfor %}{% endif %}
 </p>
+{% if s.book.config_timeline %}
+<details class="muted fs-12"><summary>⚙️ Các lần đổi cài đặt từ đầu sổ ({{ s.book.config_change_count }})</summary>
+  <ul class="score-notes">{% for c in s.book.config_timeline | reverse %}<li>{{ c.at | localdt }} · {{ c.key }} {% if c.redacted %}(giá trị ẩn){% else %}{{ c.from }} → {{ c.to }}{% endif %} <span class="muted">({{ c.by }})</span></li>{% endfor %}</ul>
+</details>
+{% endif %}

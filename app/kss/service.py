@@ -17,7 +17,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app import audit, models, orders
+from app import audit, models, orders, price_watch
 from app.clock import utcnow
 from app.kss import dynamic_exit, pyramid_up
 from app.kss.pyramid import PyramidSession, PyramidSessionStatus, WaveInfo
@@ -2863,6 +2863,29 @@ def _guard_one_session(db: Session, row: KssSession, price: float, dyn: bool) ->
     return row.status != before and row.status != SESSION_ACTIVE
 
 
+def _flush_waiting_live_exits(db: Session) -> None:
+    """Send risk exits already in the queue before the guard asks for prices. A live MARKET SELL
+    needs no price, but the fetch below can burn a timeout per symbol while the feed is down.
+
+    Live only: a paper MARKET fill is booked AT the ticker, so filling it before the forced fetch
+    would book an older cached price, and without a feed it cannot fill anyway. Never raises: the
+    hard-SL pass and the flush at the end of the tick must still run."""
+    from app import execution
+    from app.models import PENDING, PendingOrder
+
+    try:
+        if not execution.live_enabled():
+            return
+        refs = (db.query(PendingOrder.source_ref)
+                .filter(PendingOrder.status == PENDING, PendingOrder.side == "SELL",
+                        PendingOrder.order_type == "MARKET").all())
+        if any(orders._is_risk_exit(ref) for (ref,) in refs):
+            _force_fill_queued_exits(db)
+    except Exception:
+        logger.exception("position-guard early exit flush failed")
+        db.rollback()
+
+
 def run_position_guard(db: Session) -> dict:
     """Fast, lightweight exit guard (§10.1) — decoupled from the 30-min scan. With a FRESH ticker it
     (a) runs crash-detect + the dynamic channel on ARMED (trailing) sessions, (b) runs a fast
@@ -2871,6 +2894,8 @@ def run_position_guard(db: Session) -> dict:
     queued KSS exit SELL immediately, freeze-immune. Cheap: tickers only, no universe/backtest/Grok."""
     from app.config import settings
     from app.market import get_current_prices
+
+    _flush_waiting_live_exits(db)  # first: a queued exit must not wait behind the price fetch
 
     # Guard every ACTIVE session that holds inventory — armed ones need the dynamic channel, the
     # rest need the hard-SL net. (The hard SL is always-on safety, independent of the dynamic-TP
@@ -2881,12 +2906,14 @@ def run_position_guard(db: Session) -> dict:
               .all())
     dyn = settings.kss_dynamic_tp_enabled
     exited: list[int] = []
+    held = {s.symbol for s in active}
+    prices: dict[str, float] = {}
     # try/finally: queued exit SELLs are force-filled even when something above raises - they
     # used to wait for the next tick (O4), and an exit is never to be slowed. A failure of the
     # price fetch still propagates, so the scheduler's last-guard stamp stays stale.
     try:
         if active:
-            prices = get_current_prices(list({s.symbol for s in active}), force=True)  # bypass TTL cache
+            prices = get_current_prices(list(held), force=True)  # bypass TTL cache
             for row in active:
                 # One bad row used to abort this loop: every later session's hard SL went
                 # unchecked for the tick. Per-session unit, committed on its own (O4).
@@ -2903,6 +2930,7 @@ def run_position_guard(db: Session) -> dict:
                     _session_eval_failed(db, sid, sym, "guard", exc)
     finally:
         _force_fill_queued_exits(db)
+        price_watch.observe(held, prices)  # memory only; the alert goes out on its own loop
     return {"checked": len(active), "exited": exited}
 
 

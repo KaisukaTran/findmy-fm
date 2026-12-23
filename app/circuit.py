@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app import audit, portfolio, risk, runtime
 from app.clock import utcnow
 from app.config import settings
-from app.models import Fill
+from app.models import Fill, Position
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +47,9 @@ _STREAK_FILL_SCAN = 200
 # Runtime key holding the last audited shadow divergence, so a divergence that persists
 # across scheduler cycles is logged once instead of every cycle.
 KEY_SHADOW_MARK = "breaker_streak_shadow_mark"
+
+# Runtime key set while a held position has no price, so an outage is audited once, not per cycle.
+KEY_UNPRICED_MARK = "breaker_unpriced_mark"
 
 
 def _recent_sell_fills(db: Session, limit: int) -> list[Fill]:
@@ -144,12 +147,22 @@ def _consecutive_loss_events(db: Session) -> int:
     return count
 
 
+def _cost_of(db: Session, symbols: list[str]) -> float:
+    """Total cost basis of the given held symbols."""
+    if not symbols:
+        return 0.0
+    return sum(p.total_cost for p in db.query(Position).filter(Position.symbol.in_(symbols)))
+
+
 def metrics(db: Session) -> dict:
     """Return current circuit-breaker metrics."""
     perf = portfolio.performance_view(db)
     # Net of today's deposits: fresh capital must not dilute a loss taken before it arrived.
-    total_equity = portfolio.equity(db)
-    eq = max(total_equity - risk.deposited_today(db), 1e-9)
+    # The view's own equity, not a second valuation: `unpriced` describes that one only, and a
+    # feed that dropped between two fetches would let a $0 position through as if it were priced.
+    total_equity = perf["total_equity"] if "total_equity" in perf else portfolio.equity(db)
+    unpriced = perf.get("unpriced", [])
+    eq = max(total_equity + _cost_of(db, unpriced) - risk.deposited_today(db), 1e-9)
     dl = risk.daily_loss(db)
     # Drawdown is measured on mark-to-market equity (hourly snapshots, flow-adjusted) when there
     # is a history. The realized-P&L curve only rises while the book has no losing close, so its
@@ -170,7 +183,12 @@ def metrics(db: Session) -> dict:
                          else perf.get("current_drawdown_pct", perf["max_drawdown_pct"])),
         "drawdown_source": "mtm_snapshots" if mtm else "realized_curve",
         "drawdown_peak_equity": mtm["peak_equity"] if mtm else None,
+        # Realized loss is known without prices; only its base is not, so an unpriced position
+        # counts at cost there instead of $0.
         "daily_loss_pct": dl / eq * 100,
+        # Held symbols valued at $0 for lack of a price: `drawdown_pct` is meaningless while this
+        # is non-empty and evaluate() does not act on it.
+        "unpriced": unpriced,
         # Both counters are always reported. `consecutive_losses` is the legacy raw-fill
         # count; `consecutive_loss_events` groups by session and collapses a ~300s window.
         # Which one DECIDES is `breaker_streak_shadow` — see evaluate().
@@ -200,8 +218,23 @@ def _audit_shadow_divergence(
     db.commit()
 
 
+def _audit_unpriced(db: Session, unpriced: list[str]) -> None:
+    """One audit row per outage: written when a held position first has no price, re-armed once
+    everything is priced again. Never writes on the quiet path."""
+    mark = "1" if unpriced else ""
+    if runtime.get(db, KEY_UNPRICED_MARK, "") == mark:
+        return
+    runtime.set(db, KEY_UNPRICED_MARK, mark)
+    if unpriced:
+        audit.log(db, "circuit", "drawdown_check_skipped", unpriced=unpriced)
+        db.commit()
+
+
 def evaluate(db: Session) -> dict:
     """Evaluate breaker thresholds; trip freeze or auto-rearm as needed.
+
+    While a held position has no price the drawdown is unknown, not 60%: that check is skipped
+    (the realized-loss and streak checks still run) and a frozen breaker does not auto-rearm.
 
     Safe to call every scheduler cycle — idempotent when state is stable.
     """
@@ -216,7 +249,9 @@ def evaluate(db: Session) -> dict:
     streak = raw_streak if shadow else grouped_streak
 
     coded: list[tuple[str, str]] = []
-    if m["drawdown_pct"] > settings.max_drawdown_pct:
+    unpriced = m.get("unpriced") or []
+    _audit_unpriced(db, unpriced)
+    if not unpriced and m["drawdown_pct"] > settings.max_drawdown_pct:
         coded.append((CODE_DRAWDOWN, _TEXT_DRAWDOWN.format(
             n=m["drawdown_pct"], limit=settings.max_drawdown_pct)))
     if m["daily_loss_pct"] > settings.daily_loss_hard_pct:
@@ -268,6 +303,8 @@ def evaluate(db: Session) -> dict:
                 elapsed_min = (utcnow() - frozen_at).total_seconds() / 60.0
                 if elapsed_min < settings.breaker_cooldown_min:
                     rearm_blocked_by = "cooldown"
+                elif unpriced:
+                    rearm_blocked_by = "unpriced"
                 elif not clear:
                     # Reported in the payload only — this runs every cycle, an audit row each
                     # time would be spam. (A streak-only freeze waits here too: the margin

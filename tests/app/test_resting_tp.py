@@ -418,8 +418,12 @@ def test_guard_still_fills_a_protective_exit(db, monkeypatch):
     """The never-gate-exits rule: a queued MARKET stop must still fill immediately."""
     _live(monkeypatch)
     approved: list[int] = []
-    monkeypatch.setattr(orders, "approve_order",
-                        lambda db, oid, reviewer=None: approved.append(oid))
+
+    def _approve(db, oid, reviewer=None):
+        approved.append(oid)
+        db.get(PendingOrder, oid).status = models.EXECUTED  # like the real one: filled once
+
+    monkeypatch.setattr(orders, "approve_order", _approve)
     monkeypatch.setattr("app.market.get_current_prices",
                         lambda syms, force=False: {"SOL": 10.5})
     row = _session(db, avg=10.0, qty=3.0)

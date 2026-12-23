@@ -1080,9 +1080,23 @@ def handle_fill_event(
     # Mark the filled wave row.
     wave_row = _wave_row(db, session_id, wave_num)
     if wave_row:
+        # A venue order fills in pieces and each call brings only the new one, so the wave's figure
+        # is the sum of its booked fills. Overwriting left the rung recorded at its LAST piece,
+        # under `kss_partial_rung_min_pct`, and cost the session that rung's take-profit step.
+        # Read from the Fill rows (committed before this hook) rather than added to the previous
+        # value: calling this twice for one fill can then never inflate the rung.
+        wave_qty, wave_price = filled_qty, filled_price
+        pieces = db.query(Fill.quantity, Fill.price).filter(
+            Fill.source_ref == source_ref, Fill.side == "BUY")
+        if wave_row.pending_order_id is not None:
+            pieces = pieces.filter(Fill.pending_order_id == wave_row.pending_order_id)
+        booked = pieces.all()
+        if len(booked) > 1:
+            wave_qty = sum(q for q, _ in booked)
+            wave_price = sum(q * p for q, p in booked) / wave_qty
         wave_row.status = WAVE_FILLED
-        wave_row.filled_qty = filled_qty
-        wave_row.filled_price = filled_price
+        wave_row.filled_qty = wave_qty
+        wave_row.filled_price = wave_price
         wave_row.filled_at = utcnow()
 
     if row.strategy_mode == "pyramid_up":

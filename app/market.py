@@ -26,7 +26,9 @@ _DEFAULT_INFO = {
 }
 
 _price_cache: dict[str, float] = {}
-_price_cache_ts: float = 0.0
+# When each symbol was last actually priced. Per symbol, not one global stamp: a fetch or WS tick
+# for BTC says nothing about how old the cached SOL price is.
+_price_ts: dict[str, float] = {}
 _exchange_info_cache: dict[str, dict] = {}
 
 # Live-instance-only WS price feed (app.data.ws_feed.BinancePriceFeed). None on paper — every
@@ -49,13 +51,22 @@ def unregister_ws_feed() -> None:
 def note_ws_prices(prices: dict[str, float]) -> None:
     """Warm the existing TTL cache from a live WS ticker push (the WS feed's on_prices callback).
 
-    Updates the same ``_price_cache``/``_price_cache_ts`` that REST fetches use, so a
+    Updates the same ``_price_cache``/``_price_ts`` that REST fetches use, so a
     force=False caller already benefits without any other code path changes."""
-    global _price_cache_ts
-    if not prices:
-        return
+    if prices:
+        _store_prices(prices)
+
+
+def _store_prices(prices: dict[str, float]) -> None:
+    """Cache ``prices`` and stamp exactly the symbols they cover."""
     _price_cache.update(prices)
-    _price_cache_ts = time.time()
+    _price_ts.update(dict.fromkeys(prices, time.time()))
+
+
+def price_age(symbol: str) -> float | None:
+    """Seconds since ``symbol`` was last priced (WS or REST); None if it never was. Memory only."""
+    ts = _price_ts.get(symbol)
+    return None if ts is None else max(0.0, time.time() - ts)
 
 
 def cached_prices(symbols: list[str]) -> dict[str, float]:
@@ -80,34 +91,34 @@ def get_current_prices(symbols: list[str], force: bool = False) -> dict[str, flo
     """Return {symbol: usd_price} for the given base symbols, using a TTL cache.
 
     ``force=True`` bypasses the TTL cache (forces a fresh fetch) — used by the fast position-guard so
-    it never acts on a stale ticker when checking a trailing stop."""
-    global _price_cache_ts
+    it never acts on a stale ticker when checking a trailing stop. While the WS feed is fresh a
+    forced read is served from the cache too, but only for symbols whose OWN price is within the
+    TTL: a live socket does not mean this coin has ticked."""
     if not symbols:
         return {}
 
-    if force and _ws_feed is not None and _ws_feed.is_fresh(settings.ws_stale_sec):
-        # A connected, fresh live WS feed already keeps the cache warmer than any REST poll
-        # could — the forced tick is unnecessary, so fall through to the normal cache path.
-        # _ws_feed is always None on paper, so this branch is dead there (no behavior change).
-        force = False
-
-    fresh = (not force) and (time.time() - _price_cache_ts) < settings.price_cache_ttl
-    cached = {s: _price_cache[s] for s in symbols if fresh and s in _price_cache}
+    # A connected, fresh WS feed already keeps the cache warmer than any REST poll could, so a
+    # forced read may use it. _ws_feed is always None on paper by default: there force = REST.
+    use_cache = not force or ws_feed_fresh()
+    now = time.time()
+    cached = {
+        s: _price_cache[s] for s in symbols
+        if use_cache and s in _price_cache and now - _price_ts.get(s, 0.0) < settings.price_cache_ttl
+    }
     missing = [s for s in symbols if s not in cached]
     if not missing:
         return cached
 
     try:
-        # ``fresh=force``: a force that survived the WS-freshness downgrade above must reach
-        # the venue, not the provider's 60s ticker cache (hard-SL pricing when the WS is down).
+        # ``fresh=force``: a forced read the WS cache could not serve must reach the venue, not
+        # the provider's 60s ticker cache (hard-SL pricing when the WS is down or silent).
         fetched = live_provider().get_prices(missing, fresh=force)
     except Exception as exc:  # whole exchange unavailable
         logger.warning("%s price fetch failed: %s", settings.live_exchange, exc)
         return cached
 
     if fetched:
-        _price_cache.update(fetched)
-        _price_cache_ts = time.time()
+        _store_prices(fetched)
     return {**cached, **fetched}
 
 
@@ -150,7 +161,6 @@ def get_unrealized_pnl(
 
 def clear_cache() -> None:
     """Clear all in-process caches (used in tests)."""
-    global _price_cache_ts
     _price_cache.clear()
+    _price_ts.clear()
     _exchange_info_cache.clear()
-    _price_cache_ts = 0.0

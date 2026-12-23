@@ -55,7 +55,8 @@ TELEGRAM_DIGEST_HOURS=0                 # hours between periodic digest pushes (
 
 | Command | Effect |
 |---------|--------|
-| `/summary` | Equity, cash, market value, realized/unrealized P&L. |
+| `/summary` | Equity, cash, market value, realized/unrealized P&L, plus one scoreboard line. |
+| `/score` | Scoreboard: NAV vs cash / BTC since the book started, drawdown, stuck sessions, breaker ([scoreboard.md](scoreboard.md)). |
 | `/status` | Automation status + breaker metrics (drawdown / daily-loss / consecutive-loss). |
 | `/pending` | Orders waiting for approval. |
 | `/positions` | Open positions. |
@@ -72,7 +73,7 @@ TELEGRAM_DIGEST_HOURS=0                 # hours between periodic digest pushes (
 - **Trades** — an alert on each fill, gated by `TELEGRAM_NOTIFY_TRADES`.
 - **Risk events** — alerts on stop-loss / trailing exits and breaker freeze,
   gated by `TELEGRAM_NOTIFY_RISK`.
-- **Digest** — a periodic summary (equity + today's P&L + open counts) every
+- **Digest** — a periodic summary (equity + today's P&L + open counts + one scoreboard line) every
   `TELEGRAM_DIGEST_HOURS` hours (`0` = off).
 
 Each push has its own kill switch so you can silence the noisy ones.

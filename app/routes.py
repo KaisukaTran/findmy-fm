@@ -52,6 +52,7 @@ from app import (
     savings,
     scanner,
     scheduler,
+    scoreboard,
     session_map,
     timefmt,
 )
@@ -460,6 +461,12 @@ def get_audit(limit: int = 100, db: Session = Depends(get_db)):
 @api_router.get("/api/performance")
 def get_performance(db: Session = Depends(get_db)):
     return portfolio.performance_view(db)
+
+
+@api_router.get("/api/scoreboard")
+def get_scoreboard(db: Session = Depends(get_db)):
+    """The current book against cash, BTC and its own coins (read-only; null = unknown)."""
+    return scoreboard.build(db)
 
 
 @api_router.get("/api/equity-history")
@@ -1417,6 +1424,23 @@ def partial_summary(request: Request, db: Session = Depends(get_db)):
     )
 
 
+@ui_router.get("/partials/scoreboard", response_class=HTMLResponse)
+def partial_scoreboard(request: Request, db: Session = Depends(get_db)):
+    s = scoreboard.build(db)
+    return templates.TemplateResponse(
+        "partials/scoreboard.html",
+        {"request": request, "s": s,
+         "total_frozen": scoreboard.fmt_duration(s["breaker"]["total_frozen_days"])},
+    )
+
+
+@ui_router.get("/partials/freeze-banner", response_class=HTMLResponse)
+def partial_freeze_banner(request: Request, db: Session = Depends(get_db)):
+    return templates.TemplateResponse(
+        "partials/freeze_banner.html", {"request": request, "b": scoreboard.breaker_view(db)}
+    )
+
+
 @ui_router.get("/partials/capital", response_class=HTMLResponse)
 def partial_capital(request: Request, db: Session = Depends(get_db)):
     """Capital-utilisation panel: the equity split (backup/free/resting/deployed) plus
@@ -1807,7 +1831,9 @@ def partial_performance(request: Request, period: str = "all", db: Session = Dep
     p = portfolio.performance_view(db, period=period)
     # Mark-to-market curve from the hourly snapshots when there are some; the fills-based curve
     # (essentially realized P&L) is the fallback.
-    mtm = equity_history.curve_for_period(db, period, live_equity=p["total_equity"])
+    # A held coin without a price is valued at $0, so today's point is left out then.
+    live = None if equity_history.unpriced_coins(portfolio.positions_view(db)) else p["total_equity"]
+    mtm = equity_history.curve_for_period(db, period, live_equity=live)
     curve, times = mtm if mtm else (p["equity_curve"], p["equity_times"])
     return templates.TemplateResponse(
         "partials/performance.html",
@@ -1816,6 +1842,7 @@ def partial_performance(request: Request, period: str = "all", db: Session = Dep
             "p": p,
             "period": period,
             "mtm": mtm is not None,
+            "max_dd": equity_history.period_max_drawdown(db, period, live_equity=live),
             "open_sessions": equity_history.active_session_count(db),
             "equity_svg": charts.equity_curve_svg(curve, times),
             "winloss_svg": charts.winloss_bars_svg(p["wins"], p["losses"]),

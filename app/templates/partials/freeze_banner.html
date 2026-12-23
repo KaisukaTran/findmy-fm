@@ -1,0 +1,8 @@
+{# Full-width banner while the circuit breaker is frozen; renders nothing otherwise. #}
+{% if b.frozen %}
+<div class="freeze-banner" role="alert">
+  <strong>🧊 BREAKER ĐANG ĐÓNG BĂNG{% if b.duration_text %} · {{ b.duration_text }}{% endif %}</strong>
+  <span>Lý do: {{ b.reason or 'không rõ' }}</span>
+  <span class="muted">{% if b.since %}từ {{ b.since | localdt }} · {% endif %}tự động không mở phiên mới; lệnh thoát vẫn chạy bình thường.</span>
+</div>
+{% endif %}

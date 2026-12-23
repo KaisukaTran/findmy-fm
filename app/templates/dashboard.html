@@ -54,6 +54,9 @@
       </aside>
       <div class="content">
 
+    <!-- Circuit-breaker freeze banner: empty unless frozen. -->
+    <div hx-get="/partials/freeze-banner" hx-trigger="load, every 30s, refresh-status from:body" hx-swap="innerHTML"></div>
+
     <!-- Summary cards (KPI strip — overview only; all detail stays in tables) -->
     <div hx-get="/partials/summary" hx-trigger="load, every 15s, refresh-status from:body" hx-swap="innerHTML">
       <span class="htmx-indicator loading-row">Đang tải…</span>
@@ -61,9 +64,16 @@
 
     <!-- TAB: Tổng quan (Overview) -->
     <div data-tab-panel="overview">
+      <!-- Scoreboard first: this book vs cash / BTC / its own coins since it started. -->
+      <div class="panel">
+        <h2>Bảng điểm (Scoreboard)</h2>
+        <div hx-get="/partials/scoreboard" hx-trigger="load, tab-shown from:closest [data-tab-panel], every 60s" hx-swap="innerHTML">
+          <span class="htmx-indicator loading-row">Đang tải…</span>
+        </div>
+      </div>
       <!-- Session map: ALL active KSS sessions, range bars on a common axis. The returned
            #smap-pane owns its polling, so a clicked sort survives the refresh. -->
-      <div class="panel">
+      <div class="panel mt-16">
         <h2>Bản đồ phiên (Session map)</h2>
         <div hx-get="/partials/session-map" hx-trigger="load, tab-shown from:closest [data-tab-panel]" hx-swap="innerHTML">
           <span class="htmx-indicator loading-row">Đang tải…</span>

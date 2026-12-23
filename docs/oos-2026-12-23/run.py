@@ -55,6 +55,9 @@ D3_DAYS = 30.0              # and >= 5 fills: DeepConfig.deep_k
 HOUR = 3_600_000
 SEEDS = 20
 DATA_FROM = "2023-12-01"
+# Redenominations under the SAME ticker: prices before `ts` are rescaled, else a 1:10 token swap
+# reads as a -90% crash. Found by check_data.py (bar-to-bar jumps beyond x2.5: this is the only one).
+SPLITS = {"STRAXUSDT": (1711612800000, 0.1)}        # 2024-03-28 08:00 UTC
 
 FIXED = {
     "capital": CAPITAL, "gate": "reserve", "distance_pct": STEP_PCT, "max_waves": RUNGS,
@@ -183,7 +186,8 @@ def build_universe(db: Path, cache: Path, until: str) -> dict:
             (s, t0, t1)).fetchall(), np.float64)
         if len(a):
             i = ((a[:, 0] - t0) // HOUR).astype(np.int64)
-            close[i, j], qv[i, j] = a[:, 1], a[:, 2]
+            at, k = SPLITS.get(s, (0, 1.0))
+            close[i, j], qv[i, j] = np.where(a[:, 0] < at, a[:, 1] * k, a[:, 1]), a[:, 2]
     con.close()
     c = np.cumsum(qv, axis=0)
     c[24:] -= c[:-24].copy()
@@ -208,6 +212,10 @@ def load_series(db: Path, syms: list[str], since: int, until: int) -> dict[str, 
         bars = [{"ts": t, "open": o or c, "high": h, "low": lo, "close": c} for t, h, lo, c, o in con.execute(
             "SELECT ts, high, low, close, open FROM candles WHERE symbol=? AND interval='1h' "
             "AND ts BETWEEN ? AND ? ORDER BY ts", (s, since, until))]
+        at, k = SPLITS.get(s, (0, 1.0))
+        for b in bars:
+            if b["ts"] < at:
+                b.update({f: b[f] * k for f in ("open", "high", "low", "close")})
         if bars:
             out[s] = bars
     con.close()

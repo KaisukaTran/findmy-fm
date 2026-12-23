@@ -373,8 +373,12 @@ def test_guard_force_fills_a_market_dynamic_tp_exit(db, monkeypatch):
     this MARKET exit is wrongly left to rot exactly like the resting LIMIT one is meant to be."""
     _live(monkeypatch)
     approved: list[int] = []
-    monkeypatch.setattr(orders, "approve_order",
-                        lambda db, oid, reviewer=None: approved.append(oid))
+
+    def _approve(db, oid, reviewer=None):
+        approved.append(oid)
+        db.get(PendingOrder, oid).status = models.EXECUTED  # like the real one: filled once
+
+    monkeypatch.setattr(orders, "approve_order", _approve)
     monkeypatch.setattr("app.market.get_current_prices",
                         lambda syms, force=False: {"SOL": 10.5})
     # This session is still ACTIVE, so run_position_guard's tail (resting=True) also drives

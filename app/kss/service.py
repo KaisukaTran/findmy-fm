@@ -2989,7 +2989,7 @@ def _flush_waiting_live_exits(db: Session) -> None:
         refs = (db.query(PendingOrder.source_ref)
                 .filter(PendingOrder.status == PENDING, PendingOrder.side == "SELL",
                         PendingOrder.order_type == "MARKET").all())
-        if any(orders._is_risk_exit(ref) for (ref,) in refs):
+        if any(orders._is_market_exit(ref) for (ref,) in refs):
             _force_fill_queued_exits(db)
     except Exception:
         logger.exception("position-guard early exit flush failed")

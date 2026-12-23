@@ -8,6 +8,7 @@ Safe to call every scheduler cycle.
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime
 
@@ -48,8 +49,14 @@ _STREAK_FILL_SCAN = 200
 # across scheduler cycles is logged once instead of every cycle.
 KEY_SHADOW_MARK = "breaker_streak_shadow_mark"
 
-# Runtime key set while a held position has no price, so an outage is audited once, not per cycle.
+# Runtime key holding {symbol: first time it had no price}, so an outage is audited once, not per
+# cycle, and so its age is known.
 KEY_UNPRICED_MARK = "breaker_unpriced_mark"
+
+# A held position without a price suspends the drawdown check only this long. Past it the coin
+# counts as before ($0): one that is delisted for good must not switch the drawdown breaker off,
+# nor hold a frozen one shut, for ever.
+UNPRICED_GRACE_MIN = 360
 
 
 def _recent_sell_fills(db: Session, limit: int) -> list[Fill]:
@@ -218,23 +225,44 @@ def _audit_shadow_divergence(
     db.commit()
 
 
-def _audit_unpriced(db: Session, unpriced: list[str]) -> None:
-    """One audit row per outage: written when a held position first has no price, re-armed once
-    everything is priced again. Never writes on the quiet path."""
-    mark = "1" if unpriced else ""
-    if runtime.get(db, KEY_UNPRICED_MARK, "") == mark:
-        return
-    runtime.set(db, KEY_UNPRICED_MARK, mark)
-    if unpriced:
-        audit.log(db, "circuit", "drawdown_check_skipped", unpriced=unpriced)
-        db.commit()
+def _fresh_unpriced(db: Session, unpriced: list[str]) -> list[str]:
+    """The unpriced held symbols still inside `UNPRICED_GRACE_MIN` of losing their price.
+
+    Remembers when each one first went missing (one audit row per symbol per outage, forgotten
+    once it is priced again). Never writes on the quiet path."""
+    raw = runtime.get(db, KEY_UNPRICED_MARK, "") or ""
+    try:
+        seen = json.loads(raw) if raw else {}
+    except ValueError:
+        seen = {}
+    if not isinstance(seen, dict):
+        seen = {}
+    now = utcnow()
+    kept = {s: seen.get(s) or now.isoformat() for s in unpriced}
+    if kept != seen:
+        runtime.set(db, KEY_UNPRICED_MARK, json.dumps(kept, sort_keys=True) if kept else "")
+        new = sorted(s for s in kept if s not in seen)
+        if new:
+            audit.log(db, "circuit", "drawdown_check_skipped", unpriced=new,
+                      grace_min=UNPRICED_GRACE_MIN)
+            db.commit()
+    fresh = []
+    for sym, since in kept.items():
+        try:
+            age_min = (now - datetime.fromisoformat(since)).total_seconds() / 60.0
+        except (TypeError, ValueError):
+            age_min = 0.0
+        if age_min < UNPRICED_GRACE_MIN:
+            fresh.append(sym)
+    return fresh
 
 
 def evaluate(db: Session) -> dict:
     """Evaluate breaker thresholds; trip freeze or auto-rearm as needed.
 
-    While a held position has no price the drawdown is unknown, not 60%: that check is skipped
-    (the realized-loss and streak checks still run) and a frozen breaker does not auto-rearm.
+    While a held position has just lost its price the drawdown is unknown, not 60%: that check is
+    skipped (the realized-loss and streak checks still run) and a frozen breaker does not
+    auto-rearm. A coin still unpriced after `UNPRICED_GRACE_MIN` counts as worth $0 again.
 
     Safe to call every scheduler cycle — idempotent when state is stable.
     """
@@ -249,8 +277,8 @@ def evaluate(db: Session) -> dict:
     streak = raw_streak if shadow else grouped_streak
 
     coded: list[tuple[str, str]] = []
-    unpriced = m.get("unpriced") or []
-    _audit_unpriced(db, unpriced)
+    # Only a RECENT loss of price suspends the drawdown check (see UNPRICED_GRACE_MIN).
+    unpriced = _fresh_unpriced(db, m.get("unpriced") or [])
     if not unpriced and m["drawdown_pct"] > settings.max_drawdown_pct:
         coded.append((CODE_DRAWDOWN, _TEXT_DRAWDOWN.format(
             n=m["drawdown_pct"], limit=settings.max_drawdown_pct)))

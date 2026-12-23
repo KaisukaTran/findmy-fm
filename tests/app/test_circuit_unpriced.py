@@ -69,6 +69,34 @@ def test_the_skip_is_audited_once_per_outage(db, px):
     assert len(_skips(db)) == 2
 
 
+def test_a_coin_unpriced_past_the_grace_window_counts_as_lost_again(db, px, monkeypatch):
+    """A coin delisted for good must not switch the drawdown breaker off for ever."""
+    px.clear()
+    assert circuit.evaluate(db)["frozen"] is False  # inside the grace window: unknown, not 60%
+
+    later = utcnow() + timedelta(minutes=circuit.UNPRICED_GRACE_MIN + 1)
+    monkeypatch.setattr(circuit, "utcnow", lambda: later)
+    out = circuit.evaluate(db)
+
+    assert out["frozen"] is True and out["reason_codes"] == ["drawdown"]
+    assert len(_skips(db)) == 1
+
+
+def test_a_second_coin_losing_its_price_gets_its_own_grace(db, px, monkeypatch):
+    db.add(Position(symbol="ADA", quantity=10.0, avg_entry_price=100.0, total_cost=1000.0))
+    db.commit()
+    px["ADA"] = 100.0
+    del px["SOL"]
+    circuit.evaluate(db)
+    later = utcnow() + timedelta(minutes=circuit.UNPRICED_GRACE_MIN + 1)
+    monkeypatch.setattr(circuit, "utcnow", lambda: later)
+    del px["ADA"]  # SOL's grace is spent, ADA's has just begun: still unknown, not a trip
+
+    out = circuit.evaluate(db)
+
+    assert out["frozen"] is False and len(_skips(db)) == 2
+
+
 def test_a_real_drawdown_still_freezes(db, px):
     px["SOL"] = 60.0
     out = circuit.evaluate(db)

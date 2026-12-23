@@ -83,17 +83,21 @@ class Market:
                            for d in range(len(close) // 24)])
         self.px = ff[23::24]
         self.member = run.membership(u["qv24"][23::24], run.TOP_N) & age_ok
+        self.alive = age_ok & ~np.isnan(close[23::24])
         self.btc = self.px[:, syms.index("BTCUSDT")]
-        self.alive = ~np.isnan(close)
         self.syms = syms
 
     def day(self, date: str) -> int:
         return (run.cps._to_ts(date) - self.t0) // (24 * run.HOUR)
 
-    def ew(self, lo: int, hi: int) -> np.ndarray:
-        """Daily returns, days lo..hi inclusive; members fixed at the previous day's close."""
+    def ew(self, lo: int, hi: int, pool: str = "member") -> np.ndarray:
+        """Daily returns, days lo..hi inclusive; members fixed at the previous day's close.
+
+        pool "member" = the book's own top-100 (preregistered). "alive" = every listed pair, no volume
+        rank: ADDED LATER (before any full-period run) because a daily volume ranking keeps buying
+        coins that have just pumped, which could make the preregistered basket too easy to beat."""
         return np.array([np.nanmean(self.px[d, m] / self.px[d - 1, m]) - 1
-                         for d in range(lo, hi + 1) for m in [self.member[d - 1]]])
+                         for d in range(lo, hi + 1) for m in [getattr(self, pool)[d - 1]]])
 
     def ew_monthly(self, lo: int, hi: int) -> float:
         """Total return with membership and weights reset every 30 days."""
@@ -149,7 +153,8 @@ def main() -> None:
         e, bt = mk.ew(lo, hi), mk.btc_ret(lo, hi)
         ne, nb = np.concatenate([[1], np.cumprod(1 + e)]), np.concatenate([[1], np.cumprod(1 + bt)])
         out["benchmarks"][w] = r = {"days": hi - lo + 1, "btc": 100 * (nb[-1] - 1), "btc_dd": maxdd(nb),
-                                    "ew": 100 * (ne[-1] - 1), "ew_dd": maxdd(ne), "ew_monthly": mk.ew_monthly(lo, hi)}
+                                    "ew": 100 * (ne[-1] - 1), "ew_dd": maxdd(ne), "ew_monthly": mk.ew_monthly(lo, hi),
+                                    "ew_all": 100 * (np.prod(1 + mk.ew(lo, hi, "alive")) - 1)}
         print(w, {k: round(v, 1) for k, v in r.items()})
 
     print("\n== LEVELS: median ret / CAGR / DD / exposure% / opened / tp$ / deadline n,$ / deep n,$ / delist$ / open-end unreal$ / share<0 / 5-95% ret")
@@ -207,7 +212,7 @@ def main() -> None:
     print("\n== ALPHA (seed-mean daily return; %/yr, 95% block-bootstrap)")
     for w in run.WINDOWS:
         lo, hi = mk.day(run.WINDOWS[w][0]), mk.day(run.WINDOWS[w][1])
-        e, bt = mk.ew(lo, hi), mk.btc_ret(lo, hi)
+        e, bt, ea = mk.ew(lo, hi), mk.btc_ret(lo, hi), mk.ew(lo, hi, "alive")
         for c in run.CONFIGS:
             if not have(w, c):
                 continue
@@ -216,12 +221,15 @@ def main() -> None:
                 y = r.mean(0)
                 p = alpha(y, [e], (95.0, 100 - 5 / 6))
                 p["two_factor"] = alpha(y, [e, bt])
+                p["vs_all_pairs"], p["vs_btc"] = alpha(y, [ea]), alpha(y, [bt])
                 p["exposure_matched"] = time_ci((r - wt * e).mean(0))
                 p["seeds_alpha_pos"] = int(sum(ols(q, [e])[0] > 0 for q in r))
                 out["alpha"][f"{w}|{c}|{b}"] = p
                 print(f"{w:6s}{c:15s}{b:5s} a {p['alpha']:+6.1f} [{p['ci95'][0]:+.1f}; {p['ci95'][1]:+.1f}] se {p['se']:.1f} "
                       f"b {p['beta'][0]:.2f} R2 {p['r2']:.2f} | 2f a {p['two_factor']['alpha']:+.1f} "
                       f"[{p['two_factor']['ci95'][0]:+.1f}; {p['two_factor']['ci95'][1]:+.1f}] | expo-matched {fmt(p['exposure_matched'])}"
+                      + "".join(f" | {k} {p[k]['alpha']:+.1f} [{p[k]['ci95'][0]:+.1f}; {p[k]['ci95'][1]:+.1f}] b {p[k]['beta'][0]:.2f}"
+                                for k in ("vs_all_pairs", "vs_btc")) +
                       f" | seeds a>0 {p['seeds_alpha_pos']}/20")
     kill = {b: out["alpha"].get(f"full|new180|{b}", {}).get("ci95") for b in ("pess", "opt")}
     if all(kill.values()):

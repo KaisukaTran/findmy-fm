@@ -276,6 +276,7 @@ def run_one(series, listing, name: str, pess: bool, seed: int, since: int, until
     }
     if brk:
         row |= {"freeze": brk.freezes[0] if brk.freezes else None, "n_freezes": len(brk.freezes),
+                "freeze_last": brk.freezes[-1] if brk.freezes else None,
                 "frozen_pct": round(100 * brk.frozen_bars / max(1, 24 * len(daily)), 2)}
     return row, daily
 

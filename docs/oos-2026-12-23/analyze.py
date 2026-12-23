@@ -155,7 +155,7 @@ def main() -> None:
         out["benchmarks"][w] = r = {"days": hi - lo + 1, "btc": 100 * (nb[-1] - 1), "btc_dd": maxdd(nb),
                                     "ew": 100 * (ne[-1] - 1), "ew_dd": maxdd(ne), "ew_monthly": mk.ew_monthly(lo, hi),
                                     "ew_all": 100 * (np.prod(1 + mk.ew(lo, hi, "alive")) - 1)}
-        print(w, {k: round(v, 1) for k, v in r.items()})
+        print(w, {k: round(float(v), 1) for k, v in r.items()})
 
     print("\n== LEVELS: median ret / CAGR / DD / exposure% / opened / tp$ / deadline n,$ / deep n,$ / delist$ / open-end unreal$ / share<0 / 5-95% ret")
     for w in run.WINDOWS:
@@ -180,7 +180,8 @@ def main() -> None:
     print("\n== PAIRED (mean diff [95% seed CI] {98.33% seed CI} | time CI on daily diff, %/yr)")
     pairs = [(c, "new180") for c in ("new90", "new60", "new30", "new180_D3")] + \
             [(f"{c}_brk", "new180_brk") for c in ("new90", "new60", "new30", "new180_D3")] + \
-            [("new180_brk", "new180"), ("new60_brk", "new60"), ("old", "new180")]
+            [("new180_brk", "new180"), ("new60_brk", "new60"), ("old", "new180")] + \
+            [("new30", "new60"), ("new180_D3", "new60"), ("new180_D3", "new30")]      # added later
     for w in run.WINDOWS:
         for x, y in pairs:
             if not (have(w, x) and have(w, y)):
@@ -236,6 +237,15 @@ def main() -> None:
         out["kill_criterion_met"] = not all(v[0] > 0 for v in kill.values())
         print("KILL CRITERION MET:", out["kill_criterion_met"], kill)
 
+    print("\n== BREAKER ON THE FULL PERIOD (median first freeze, % of hours frozen)")
+    for c in run.CONFIGS:
+        if c.endswith("_brk") and have("full", c):
+            for b in ("pess", "opt"):
+                fz = sorted(res[f"full|{c}|{b}|{s}"]["freeze"] or "never" for s in S)
+                pc = col("full", c, b, "frozen_pct")
+                out["calibration"][f"full|{c}|{b}"] = {"first_freeze_median": fz[len(fz) // 2], "frozen_pct_median": float(np.median(pc))}
+                print(f"{c:15s}{b:5s} {fz[len(fz) // 2]} {np.median(pc):.0f}% [{pc.min():.0f}; {pc.max():.0f}]")
+
     print("\n== CALIBRATION, 2026-09-21..12-22 (real -49.4%, freeze 2026-10-29)")
     for c in run.CONFIGS:
         if not have("book", c):
@@ -249,6 +259,9 @@ def main() -> None:
                  "opened": float(np.median([x["opened"] for x in rows])), "expo": float(np.median([x["expo"] for x in rows])),
                  "frozen_seeds": len(fz), "freeze_median": fz[len(fz) // 2] if fz else None,
                  "freeze_range": [fz[0], fz[-1]] if fz else None}
+            last = sorted(x["freeze_last"] for x in rows if x.get("freeze_last"))
+            q["last_freeze_median"] = last[len(last) // 2] if last else None        # added later
+            q["last_freeze_range"] = [last[0], last[-1]] if last else None
             q["return_ok"] = q["p5"] <= REAL_RETURN <= q["p95"]
             q["freeze_ok"] = bool(fz) and abs((dt.date.fromisoformat(q["freeze_median"]) - REAL_FREEZE).days) <= 7
             out["calibration"][f"{c}|{b}"] = q

@@ -850,8 +850,10 @@ def auto_fill_due_orders(db: Session) -> list[int]:
         )
         .all()
     )
-    # Never act on a rung whose session has ended, however it came to be queued again.
-    pend = [o for o in pend if session_still_going(db, o.source_ref)]
+    # Never act on a rung whose session has ended, however it came to be queued again. BUYs only:
+    # a deadline / stop close marks its session STOPPED in the same breath as it queues the exit,
+    # so filtering SELLs too held back exactly the orders that take the position out.
+    pend = [o for o in pend if o.side == "SELL" or session_still_going(db, o.source_ref)]
     if not pend:
         return []
     prices = get_current_prices(list({o.symbol for o in pend}))

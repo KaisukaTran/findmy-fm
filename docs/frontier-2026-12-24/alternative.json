@@ -1,0 +1,60 @@
+{
+ "chosen": "A2n30",
+ "constraint_met": false,
+ "table": [
+  {
+   "policy": "A1",
+   "score": 7.1,
+   "dd": [
+    52.2,
+    41.4
+   ],
+   "ok": false
+  },
+  {
+   "policy": "A2n30",
+   "score": 9.650000000000002,
+   "dd": [
+    50.9,
+    41.8
+   ],
+   "ok": false
+  },
+  {
+   "policy": "A2n90",
+   "score": -2.8499999999999996,
+   "dd": [
+    51.4,
+    39.8
+   ],
+   "ok": false
+  },
+  {
+   "policy": "A3f14",
+   "score": 5.75,
+   "dd": [
+    52.7,
+    42.6
+   ],
+   "ok": false
+  },
+  {
+   "policy": "A3f30",
+   "score": 3.4000000000000004,
+   "dd": [
+    50.7,
+    41.8
+   ],
+   "ok": false
+  },
+  {
+   "policy": "A4",
+   "score": 3.0999999999999996,
+   "dd": [
+    45.8,
+    36.4
+   ],
+   "ok": false
+  }
+ ]
+}

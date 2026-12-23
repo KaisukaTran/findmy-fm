@@ -30,6 +30,7 @@ Plans for shipped features are not kept here — progress lives in the project's
 
 - [oos-2026-12-23/report.md](oos-2026-12-23/report.md) — out-of-sample replay 2024-01 → 2026-12-22: session deadline, edge vs altcoin beta, calibration against the real paper book, D3 (Vietnamese).
 - [calibration-2026-12-24/report.md](calibration-2026-12-24/report.md) — why the study looked 17–20 points better than the real old book: wrong settings history, not an engine error; which OOS comparisons survive (Vietnamese).
+- [frontier-2026-12-24/report.md](frontier-2026-12-24/report.md) — breaker re-arm policies and a 30-configuration grid selected on 2024–2025, held out on 2026: nothing survives; what the running book should look like after 4 and 8 weeks (Vietnamese).
 
 ## Configuration
 

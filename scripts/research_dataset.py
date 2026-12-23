@@ -227,10 +227,21 @@ def checksum_matches(payload: bytes, checksum_text: str) -> bool:
 # Network
 # ---------------------------------------------------------------------------
 
+# Set by `--source s3` to a keep-alive client: a fresh TLS handshake per file made a 47k-request
+# load ~7x slower. None = one connection per request, as the default source has always done.
+_CLIENT = None
+
+
 def _get(url: str, timeout: int = 60) -> bytes | None:
     """GET with backoff. None on 404 (a month that does not exist is ordinary)."""
     for attempt in range(RETRIES):
         try:
+            if _CLIENT is not None:
+                r = _CLIENT.get(url, timeout=timeout)
+                if r.status_code == 404:
+                    return None
+                r.raise_for_status()
+                return r.content
             with urllib.request.urlopen(url, timeout=timeout) as r:
                 return r.read()
         except urllib.error.HTTPError as e:
@@ -441,6 +452,17 @@ def _do_klines_one_month(sym: str, mon: str, interval: str) -> tuple[str, str, l
 
 def cmd_klines_s3(args) -> int:
     """`klines --source s3`. Same tables and the same resume marker as the default source."""
+    global _CLIENT
+    import httpx
+
+    with httpx.Client(limits=httpx.Limits(max_connections=16, max_keepalive_connections=16)) as _CLIENT:
+        try:
+            return _load_klines_s3(args)
+        finally:
+            _CLIENT = None
+
+
+def _load_klines_s3(args) -> int:
     until = args.until or datetime.fromtimestamp(time.time() - 86400, timezone.utc).strftime("%Y-%m-%d")
     db = connect(Path(args.out))
     workers = max(1, min(16, args.workers))

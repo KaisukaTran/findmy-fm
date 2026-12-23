@@ -80,7 +80,12 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from app import costengine  # noqa: E402
-from scripts.capital_portfolio_study import Config, _to_ts, _windows_until, run_portfolio  # noqa: E402
+from scripts.capital_portfolio_study import (  # noqa: E402
+    Config,
+    _to_ts,
+    _windows_until,
+    run_portfolio,
+)
 from scripts.ladder_panel_study import to_candles  # noqa: E402
 from scripts.liquidity_tier_study import load  # noqa: E402
 

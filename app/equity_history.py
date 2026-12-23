@@ -32,7 +32,7 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import audit, execution, portfolio
+from app import audit, book, execution, portfolio
 from app.clock import utcnow
 from app.config import settings
 from app.market import get_current_prices
@@ -227,7 +227,15 @@ def session_spans(db: Session) -> list[Span]:
 
 def snapshot_count(db: Session) -> int:
     """How many hourly snapshots exist (0 -> the timeline shows the "run the backfill" hint)."""
-    return int(db.query(EquitySnapshot).count())
+    return int(_book_snapshots(db).count())
+
+
+def _book_snapshots(db: Session):
+    """Snapshot query limited to the CURRENT book, oldest first. A book reset keeps this table, so
+    an unfiltered reader draws the previous book's losses into the new one's curve."""
+    q = db.query(EquitySnapshot).order_by(EquitySnapshot.ts)
+    floor = book.snapshot_floor(db)
+    return q.filter(EquitySnapshot.ts >= floor) if floor is not None else q
 
 
 def active_session_count(db: Session) -> int:
@@ -485,19 +493,20 @@ def _capital_at(start: float, deposits: list[tuple[datetime, float]], end: datet
 def build_series(db: Session, days: str = "30", now: datetime | None = None) -> dict:
     """Payload for ``GET /api/equity-history``. Series are ``[{time, value}]`` in UTC epoch
     seconds; percentages are against the capital contributed by then (start capital + deposits),
-    so a deposit is not a gain. ``btc_pct`` is against the first snapshot overall, so every % line
-    shares one base. ``daily`` bars sit at the first snapshot of their UTC day (00:00 for a full
+    so a deposit is not a gain. ``btc_pct`` is against the current book's first snapshot, so every %
+    line shares one base. Rows of an earlier book are left out.
+    ``daily`` bars sit at the first snapshot of their UTC day (00:00 for a full
     day) so the chart's index-based time scale gains no extra slots."""
     now = now or utcnow()
     span = RANGES.get(days)
-    q = db.query(EquitySnapshot).order_by(EquitySnapshot.ts)
+    in_book = _book_snapshots(db)
+    q = in_book
     if span:
         q = q.filter(EquitySnapshot.ts >= hour_floor(now) - timedelta(days=span))
     snaps = q.all()
     first_btc = (
-        db.query(EquitySnapshot.btc_price)
-        .filter(EquitySnapshot.btc_price.isnot(None), EquitySnapshot.btc_price > 0)
-        .order_by(EquitySnapshot.ts).limit(1).scalar()
+        in_book.filter(EquitySnapshot.btc_price.isnot(None), EquitySnapshot.btc_price > 0)
+        .with_entities(EquitySnapshot.btc_price).limit(1).scalar()
     )
     deposits = [(d.created_at, d.amount) for d in db.query(Deposit).all() if d.created_at]
     start = settings.account_equity
@@ -617,7 +626,7 @@ def curve_for_period(db: Session, period: str, now: datetime | None = None,
     curve). A last point at ``now`` carries the live equity so the curve ends on the card."""
     now = now or utcnow()
     hours = portfolio._PERIODS.get(period)
-    q = db.query(EquitySnapshot).order_by(EquitySnapshot.ts)
+    q = _book_snapshots(db)
     if hours:
         q = q.filter(EquitySnapshot.ts >= now - timedelta(hours=hours))
     snaps = q.all()

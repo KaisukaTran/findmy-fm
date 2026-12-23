@@ -1446,6 +1446,7 @@ def _flip_to_dca_down(db: Session, row: KssSession, avg: float, filled_price: fl
 def _handle_tp_triggered(db: Session, row: KssSession, result: dict) -> None:
     """Queue the TP sell, or K-2 defer it (back to ACTIVE) when selling now would realize
     below the true cost basis + fees."""
+    from app import execution
     from app.market import get_current_prices
 
     # 1.5 live maker: the exit rests on the exchange and follows avg (sync_resting_tp), so a
@@ -1457,7 +1458,10 @@ def _handle_tp_triggered(db: Session, row: KssSession, result: dict) -> None:
         return
 
     mkt = get_current_prices([row.symbol]).get(row.symbol) or 0.0
-    if mkt and not _tp_clears_cost(db, row.symbol, mkt):
+    # Live, no price: K-2 cannot be checked, and a live SELL no longer needs a price to go out
+    # (orders._live_execute), so queuing would sell at an unknown price. Defer like a K-2 miss.
+    unverifiable = not mkt and execution.live_enabled()
+    if unverifiable or (mkt and not _tp_clears_cost(db, row.symbol, mkt)):
         row.status = SESSION_ACTIVE  # K-2 defer (on_fill had set TP_TRIGGERED)
         audit.log(db, "kss", "tp_deferred", entity=f"kss:{row.id}", symbol=row.symbol, price=mkt)
     else:

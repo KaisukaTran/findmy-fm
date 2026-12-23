@@ -442,8 +442,10 @@ def reject_order(
 
 
 def approve_all(db: Session, reviewer: str | None = "dashboard") -> list[int]:
-    """Approve (paper-execute) every currently pending order. Returns approved ids."""
-    ids = [o.id for o in db.query(PendingOrder).filter(PendingOrder.status == PENDING).all()]
+    """Approve (paper-execute) every currently pending order. Returns approved ids. A STOP row is
+    a protective stop already resting on the venue, not a decision waiting for anyone."""
+    ids = [o.id for o in db.query(PendingOrder).filter(
+        PendingOrder.status == PENDING, PendingOrder.order_type != "STOP").all()]
     done = []
     for oid in ids:
         try:
@@ -482,7 +484,18 @@ def auto_approve_by_policy(db: Session) -> list[int]:
     """
     if not settings.autoapprove_enabled:
         return []
-    pend = db.query(PendingOrder).filter(PendingOrder.status == PENDING).all()
+    pend = (
+        db.query(PendingOrder)
+        .filter(
+            PendingOrder.status == PENDING,
+            # Same two exclusions as `auto_fill_due_orders`: an order resting on the venue is the
+            # venue's to fill, and a stop's trigger sits below the market, so `due` below would
+            # read it as a sell to make right now.
+            PendingOrder.exchange_order_id.is_(None),
+            PendingOrder.order_type != "STOP",
+        )
+        .all()
+    )
     if not pend:
         return []
     market = get_current_prices(list({o.symbol for o in pend}))
@@ -1224,7 +1237,7 @@ def _live_execute(db: Session, order: PendingOrder) -> Fill:
                 f"{notional_cap:.2f}"
             )
 
-    # A risk exit (sl / trailing / trail_sl / deadline) is a MARKET SELL for the whole position
+    # A market exit (sl / trailing / trail_sl / deadline / tp) is a MARKET SELL for the whole position
     # — and under the resting model the SAME position is already promised to the session's
     # resting take-profit, which LOCKS the coins on the venue. Sent as-is the exit is refused
     # with -2010 insufficient balance, the guard retries it every 90 s, and the session stays
@@ -1233,15 +1246,17 @@ def _live_execute(db: Session, order: PendingOrder) -> Fill:
     # PUMP drifted from −1.8% to −18%. The take-profit comes off the book FIRST, then the exit
     # is sized to what the venue actually holds (a testnet reset had left the wallet short of
     # the booked quantity, which is the other way the same order is refused forever).
+    # Retiring is keyed on what actually rests, not on the maker switch: `_maintain_live_stop`
+    # puts a stop on the venue with MAKER_ORDERS off as well, and it locks the coins just the same.
     if (
-        resting_model_active()
-        and order.side == "SELL"
+        order.side == "SELL"
         and order.order_type == "MARKET"
-        and _is_risk_exit(order.source_ref)
+        and _is_market_exit(order.source_ref)
     ):
-        if str(order.source_ref).startswith("pyramid:"):
-            _retire_sibling_tp(db, order)
-        _size_exit_to_venue(db, order)
+        retired = (_retire_sibling_exits(db, order)
+                   if str(order.source_ref).startswith("pyramid:") else 0)
+        if retired or resting_model_active():
+            _size_exit_to_venue(db, order)
 
     pair = live_provider().pair(order.symbol)
     # An entry must actually fill. A post-only BUY at the market is rejected outright (-2010),
@@ -1584,18 +1599,19 @@ class ExitUnsellable(ValueError):
     order REJECTED instead of re-queuing it."""
 
 
-def _is_risk_exit(source_ref: str | None) -> bool:
-    """A MARKET SELL that realises risk already taken: ``pyramid:{id}:<kind>`` with any kind
-    but ``tp`` (``:tp`` is the resting exit itself), or an ``orphan:*`` sweep of inventory no
-    session covers."""
+def _is_market_exit(source_ref: str | None) -> bool:
+    """Whether a MARKET SELL with this ref exits a whole KSS position: ``pyramid:{id}:<kind>``, or
+    an ``orphan:*`` sweep of inventory no session covers. ``:tp`` counts — the resting take-profit
+    shares that ref but is a LIMIT; the MARKET one is the dynamic / trail-after-tp exit, and
+    leaving it out had it refused -2010 behind its own session's resting stop on every tick."""
     ref = str(source_ref or "")
     if ref.startswith("orphan:"):
         return True
     parts = ref.split(":")
-    return len(parts) == 3 and parts[0] == "pyramid" and parts[2] != "tp"
+    return len(parts) == 3 and parts[0] == "pyramid"
 
 
-def _retire_sibling_tp(db: Session, exit_order: PendingOrder) -> None:
+def _retire_sibling_exits(db: Session, exit_order: PendingOrder) -> int:
     """Take the session's resting exit(s) off the book before its market exit goes out.
 
     Covers both a resting take-profit LIMIT (``pyramid:{sid}:tp``) and a resting
@@ -1608,16 +1624,27 @@ def _retire_sibling_tp(db: Session, exit_order: PendingOrder) -> None:
     the way ``sync_resting_tp`` retires a dead session's TP, so the next pass cannot re-place
     it in front of the exit. A refused cancel does NOT hold the exit: the row is retired anyway
     (its link is kept, so ``sync_resting_orders``/the next ``_maintain_live_stop`` tick keeps
-    trying the cancel) and the exit is then sized to what the venue reports as free.
+    trying the cancel) and the exit is then sized to what the venue reports as free. With the
+    maker model off no such pass exists, so there the row stays PENDING and the exit's own retry
+    is what tries the cancel again.
+
+    A sibling already REJECTED but still linked (arming trail-after-tp retires the resting
+    take-profit that way) locks the coins until its cancel lands, so it is taken off here too.
+    Returns how many siblings were found.
     """
     sid = str(exit_order.source_ref).split(":")[1]
     rows = (
         db.query(PendingOrder)
         .filter(
-            PendingOrder.status == PENDING,
+            PendingOrder.id != exit_order.id,
             PendingOrder.side == "SELL",
+            PendingOrder.order_type != "MARKET",
             PendingOrder.source_ref.in_([f"pyramid:{sid}:tp", f"pyramid:{sid}:stop"]),
             PendingOrder.exchange_order_id.isnot(None),
+            (PendingOrder.status == PENDING)
+            | ((PendingOrder.status == REJECTED)
+               & (PendingOrder.exchange_status.is_(None)
+                  | PendingOrder.exchange_status.notin_(_TERMINAL_EXCHANGE_STATUS))),
         )
         .all()
     )
@@ -1629,6 +1656,10 @@ def _retire_sibling_tp(db: Session, exit_order: PendingOrder) -> None:
                 "placing the exit against the venue's free balance",
                 exit_order.id, kind, sibling.id,
             )
+            if not resting_model_active():
+                continue
+        if sibling.status != PENDING:
+            continue  # retired before, or the cancel found it filled (EXECUTED) — leave it so
         sibling.status = REJECTED
         sibling.reviewer = "resting-tp" if kind == "tp" else "resting-stop"
         sibling.reject_reason = f"resting-{kind}: superseded by market exit"
@@ -1638,6 +1669,7 @@ def _retire_sibling_tp(db: Session, exit_order: PendingOrder) -> None:
                   entity=f"order:{sibling.id}", symbol=sibling.symbol, exit_order=exit_order.id)
     if rows:
         db.flush()
+    return len(rows)
 
 
 def _size_exit_to_venue(db: Session, order: PendingOrder) -> None:

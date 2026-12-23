@@ -2242,8 +2242,11 @@ def _exit_in_flight(db: Session, session_id: int) -> bool:
         )
         .all()
     )
-    # The resting take-profit is maintained continuously and is not "an exit in flight".
-    return any(str(r[0] or "").rsplit(":", 1)[-1] != "tp" for r in rows)
+    # The resting take-profit and the resting live stop (`_maintain_live_stop`) are maintained
+    # continuously and are not "an exit in flight": counting the stop kept the deadline sweep and
+    # the hard-SL net off every session that had one. Whatever exit those queue goes out as MARKET,
+    # and `orders._retire_sibling_exits` takes both off the venue before it is sent.
+    return any(str(r[0] or "").rsplit(":", 1)[-1] not in {"tp", "stop"} for r in rows)
 
 
 def _session_eval_failed(db: Session, session_id: int, symbol: str, where: str,
@@ -2446,7 +2449,7 @@ def _trail_after_tp(db: Session, row: KssSession, price: float) -> bool:
     Live note: under the resting model, arming retires the venue's resting LIMIT take-profit the
     same way ``sync_resting_tp``'s stale-row sweep does (REJECTED + reason, ``exchange_order_id``
     left in place so ``sync_resting_orders`` cancels it on the venue next pass — see
-    ``orders._retire_sibling_tp`` for the sibling pattern). The eventual exit is still a MARKET
+    ``orders._retire_sibling_exits`` for the sibling pattern). The eventual exit is still a MARKET
     sell queued by the guard loop like every other risk exit — that fallback is unchanged — but
     every ratchet also calls ``_maintain_live_stop`` (task 1.10) to keep a venue-side
     STOP_LOSS_LIMIT resting at the current stop, so the venue itself executes the breach in
@@ -2508,7 +2511,7 @@ def _trail_after_tp(db: Session, row: KssSession, price: float) -> bool:
         return True
     # Not exiting this tick — only now is it worth keeping the venue-side stop in step with the
     # ratchet. Maintaining it BEFORE the exit check would place (or cancel-and-replace) a stop on
-    # the very tick the market sell is queued, and `_retire_sibling_tp` would immediately cancel
+    # the very tick the market sell is queued, and `_retire_sibling_exits` would immediately cancel
     # it again: a cancel does NOT refund Binance's unfilled-order count, so that is pure budget
     # burned on an order that never had a chance to work.
     _maintain_live_stop(db, row, price)
@@ -2871,6 +2874,12 @@ def _force_fill_queued_exits(db: Session) -> None:
         # check_tp) — the discriminator must be order_type, not the ref shape alone, or this
         # skip swallows that MARKET exit too (it never rests, so nothing else force-fills it —
         # a session ends TP_TRIGGERED holding inventory with no exit anywhere).
+        # A STOP row is the venue-side protective stop (`_maintain_live_stop`), resting below the
+        # market on purpose: approving it cancels it and re-sends it as a limit BELOW the market,
+        # i.e. destroys the stop or sells the position in a healthy market. It is never "queued":
+        # the session's MARKET exit is what cancels it when it is time to go.
+        if o.order_type == "STOP":
+            continue
         if resting and o.order_type == "LIMIT" and ref.startswith("pyramid:") and ref.endswith(":tp"):
             continue
         try:

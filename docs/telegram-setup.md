@@ -78,6 +78,32 @@ TELEGRAM_DIGEST_HOURS=0                 # hours between periodic digest pushes (
 
 Each push has its own kill switch so you can silence the noisy ones.
 
+## Operator alerts: price feed
+
+Every exit rule needs a price. When a held position has none, its stop-loss and take-profit are not
+being checked, and the bot says so (`app/price_watch.py`, gated by `TELEGRAM_NOTIFY_RISK`):
+
+- **Lost price** (`📡 MẤT GIÁ …`): a coin of an active KSS session after three position-guard passes
+  without a price; any other held position (orphan, OPUS) once its last known price is older than
+  two scan cycles plus 5 minutes. The message names the two groups apart. Positions under $0.01 are
+  ignored.
+- **Halted pair** (`⛔ … NGỪNG giao dịch`): the exchange stopped trading it, so its price is frozen.
+- **Back** (`✅ Đã có giá trở lại`): one message when all of them are priced again.
+
+A running outage is repeated every hour. A message that could not be delivered is tried again about
+every 30 seconds.
+
+`GET /health` carries the same state. All three are `null` while the guard has not run recently:
+
+| Field | Meaning |
+|---|---|
+| `price_feed_ok` | `false` when at least one held position has no price. |
+| `unpriced_positions` | How many. |
+| `oldest_price_sec` | Age in seconds of the oldest last-known price among the held positions. |
+
+They never set `stalled`: the watchdog restarts the app on that, and a restart cannot bring an
+exchange back.
+
 ## Security
 
 - The token is a `SecretStr` and is never logged. Never commit `.env`.

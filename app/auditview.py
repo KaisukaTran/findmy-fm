@@ -135,7 +135,9 @@ def render(row: AuditLog) -> dict:
     # --- circuit breaker ---
     elif a == "circuit" and act == "freeze":
         cat, sev, icon = RISK, "danger", "🚨"
-        msg = f"Circuit-breaker ĐÓNG BĂNG auto: {', '.join(d.get('reasons', [])) or 'ngưỡng rủi ro'}"
+        # app.circuit nests the payload: {"detail": {"reasons": [...], <metrics>}}.
+        inner = d["detail"] if isinstance(d.get("detail"), dict) else d
+        msg = f"Circuit-breaker ĐÓNG BĂNG auto: {', '.join(inner.get('reasons') or []) or 'ngưỡng rủi ro'}"
     elif a == "circuit" and act == "rearm":
         cat, sev, icon = RISK, "good", "🔓"
         msg = "Circuit-breaker tự gỡ băng (hết cooldown)"

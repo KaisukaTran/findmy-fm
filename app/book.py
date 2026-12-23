@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sqlalchemy import func, or_
@@ -71,7 +71,8 @@ def _marker_is_stale(db: Session, start: datetime, first_fill: datetime | None) 
 
     Between a book's start and its first fill the account is flat by definition. A snapshot in
     that span that holds a position or carries realized P&L is therefore proof that some other
-    book traded after the marker."""
+    book traded after the marker. The hour just before the first fill proves nothing: its live row
+    is written a few minutes late and may already contain that fill."""
     lo = hour_floor(start)
     if first_fill is not None and first_fill < start:
         return False
@@ -80,7 +81,7 @@ def _marker_is_stale(db: Session, start: datetime, first_fill: datetime | None) 
         or_(EquitySnapshot.cost_basis > _FLAT_USD, func.abs(EquitySnapshot.realized_cum) > _FLAT_USD),
     )
     if first_fill is not None:
-        q = q.filter(EquitySnapshot.ts < hour_floor(first_fill))
+        q = q.filter(EquitySnapshot.ts < hour_floor(first_fill) - timedelta(hours=1))
     return q.first() is not None
 
 
@@ -117,8 +118,8 @@ def mark_book_start(db: Session, at: datetime | None = None, force: bool = False
     """Write the ``book/start`` audit row and return its payload. Writes nothing else.
 
     ``at`` (default now) may be timezone-aware; naive means UTC. Raises ``BookAlreadyMarked`` when
-    the current book has a row already, ``ValueError`` for a start in the future or after the
-    book's first fill (which would hide real trades). ``force`` overrides all but the future."""
+    the current book has a row already, ``ValueError`` for a start in the future, after the
+    book's first fill (which would hide real trades) or before the end of an earlier book. ``force`` overrides all but the future."""
     now = utcnow()
     start = at or now
     if start.tzinfo is not None:
@@ -134,6 +135,10 @@ def mark_book_start(db: Session, at: datetime | None = None, force: bool = False
             raise ValueError(
                 f"the first fill ({book['start'].isoformat()} UTC) is before the requested start "
                 f"({start.isoformat()} UTC)")
+        if _marker_is_stale(db, start, book["start"]):
+            raise ValueError(
+                f"equity snapshots after {start.isoformat()} UTC still show an earlier book "
+                "trading; use a later start")
     payload = {
         "start_at": start.isoformat(),
         "account_equity": settings.account_equity,

@@ -99,6 +99,22 @@ def test_marker_of_a_deleted_book_is_not_reused(db):
     assert book.current_book(db)["start"] == T0 + 99 * H
 
 
+def test_snapshot_written_late_with_the_first_fill_in_it_keeps_the_marker(db):
+    """Row of hour 00 is written at 01:0x; a first fill at 01:02 is already in it."""
+    book.mark_book_start(db, at=T0)
+    _snap(db, T0, cost=70.0)
+    _fill(db, T0 + H + timedelta(minutes=2))
+    assert book.current_book(db)["source"] == "marker"
+
+
+def test_start_inside_an_earlier_book_is_refused(db):
+    _snap(db, T0 + 2 * H, cost=500.0)
+    with pytest.raises(ValueError, match="earlier book"):
+        book.mark_book_start(db, at=T0)
+    assert _rows(db) == []
+    book.mark_book_start(db, at=T0 + 3 * H)
+
+
 def test_unreadable_marker_is_ignored(db):
     db.add(AuditLog(actor="book", action="start", detail="{not json"))
     db.add(AuditLog(actor="book", action="start", detail='{"start_at": 5}'))

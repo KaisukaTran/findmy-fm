@@ -638,3 +638,79 @@ def curve_for_period(db: Session, period: str, now: datetime | None = None,
         values.append(float(live_equity))
         times.append(now.isoformat())
     return values, times
+
+
+# --- true (mark-to-market) max drawdown, for display ------------------------
+#
+# Deliberately separate from ``mtm_drawdown`` above: that one feeds the circuit breaker and answers
+# "how far below the peak are we now"; these answer "how deep did it ever get".
+
+
+def unpriced_coins(positions: list[dict]) -> list[str]:
+    """Held coins (``portfolio.positions_view`` rows) with no price right now. Such a coin is
+    valued at $0 upstream, so any equity figure built on it is wrong. Dust is ignored, the same
+    rule ``write_live_snapshot`` applies."""
+    return sorted(p["symbol"] for p in positions
+                  if (p["current_price"] or 0) <= 0 and p["total_cost"] >= portfolio.DUST_USD)
+
+
+def start_capital(db: Session, start: datetime | None) -> float:
+    """Money in the account when the book began: configured capital + flows recorded before it +
+    anything already realized by then (0 for a clean reset)."""
+    base = float(settings.account_equity)
+    if start is None:
+        return base
+    base += sum(float(f[1]) for f in portfolio._capital_flows(db) if f[0] < start)
+    base += float(db.query(func.coalesce(func.sum(Fill.realized_pnl), 0.0))
+                  .filter(Fill.executed_at < start).scalar() or 0.0)
+    return base
+
+
+def adjusted_points(db: Session, start: datetime | None,
+                    since: datetime | None = None) -> list[tuple[datetime, float]]:
+    """``(state time, equity - net flows since the book start)`` per snapshot of the current book
+    (state time = END of the row's hour), so a deposit is neither a gain nor a recovery."""
+    q = _book_snapshots(db)
+    if since is not None:
+        q = q.filter(EquitySnapshot.ts >= since)
+    flows = [(f[0], float(f[1])) for f in portfolio._capital_flows(db)
+             if start is None or f[0] >= start]
+    return [(s.ts + HOUR, float(s.equity) - sum(a for t, a in flows if t < s.ts + HOUR))
+            for s in q]
+
+
+def max_drawdown_from(points: list[tuple[datetime, float]]) -> dict | None:
+    """PURE. Deepest peak-to-trough fall over chronological ``(time, value)`` points, or None
+    without a positive peak: ``{"pct", "usd", "peak_at", "trough_at"}``."""
+    peak: tuple[datetime, float] | None = None
+    best: dict | None = None
+    for t, v in points:
+        if peak is None or v > peak[1]:
+            peak = (t, v)
+        if peak[1] <= 0:
+            continue
+        dd = (peak[1] - v) / peak[1] * 100
+        if best is None or dd > best["pct"]:
+            best = {"pct": dd, "usd": peak[1] - v, "peak_at": peak[0], "trough_at": t}
+    return best
+
+
+def period_max_drawdown(db: Session, period: str, live_equity: float | None = None,
+                        now: datetime | None = None) -> float | None:
+    """Max drawdown % for the Performance panel, from the same snapshots as its curve; None when
+    the curve itself falls back to fills. ``all`` starts at the starting capital; a shorter period
+    starts at its own first snapshot. ``live_equity`` None = leave today's point out."""
+    now = now or utcnow()
+    hours = portfolio._PERIODS.get(period)
+    start = book.current_book(db)["start"]
+    points = adjusted_points(db, start, now - timedelta(hours=hours) if hours else None)
+    if len(points) < 2:
+        return None
+    if not hours:
+        points.insert(0, (start or points[0][0], start_capital(db, start)))
+    if live_equity is not None:
+        flows = sum(float(f[1]) for f in portfolio._capital_flows(db)
+                    if start is None or f[0] >= start)
+        points.append((now, float(live_equity) - flows))
+    dd = max_drawdown_from(points)
+    return dd["pct"] if dd else None

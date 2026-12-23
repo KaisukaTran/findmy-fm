@@ -1799,7 +1799,9 @@ def partial_performance(request: Request, period: str = "all", db: Session = Dep
     p = portfolio.performance_view(db, period=period)
     # Mark-to-market curve from the hourly snapshots when there are some; the fills-based curve
     # (essentially realized P&L) is the fallback.
-    mtm = equity_history.curve_for_period(db, period, live_equity=p["total_equity"])
+    # A held coin without a price is valued at $0, so today's point is left out then.
+    live = None if equity_history.unpriced_coins(portfolio.positions_view(db)) else p["total_equity"]
+    mtm = equity_history.curve_for_period(db, period, live_equity=live)
     curve, times = mtm if mtm else (p["equity_curve"], p["equity_times"])
     return templates.TemplateResponse(
         "partials/performance.html",
@@ -1808,6 +1810,7 @@ def partial_performance(request: Request, period: str = "all", db: Session = Dep
             "p": p,
             "period": period,
             "mtm": mtm is not None,
+            "max_dd": equity_history.period_max_drawdown(db, period, live_equity=live),
             "open_sessions": equity_history.active_session_count(db),
             "equity_svg": charts.equity_curve_svg(curve, times),
             "winloss_svg": charts.winloss_bars_svg(p["wins"], p["losses"]),

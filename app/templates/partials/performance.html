@@ -24,8 +24,10 @@
     <div class="card"><div class="label muted" title="Profit factor = tổng lãi / tổng lỗ. > 1 là có lời; ≥ 1.5 là tốt.">Profit factor</div>
       {% if p.losses %}<div class="value {{ 'pos' if p.profit_factor >= 1 else 'neg' }}">{{ "%.2f"|format(p.profit_factor) }}</div>
       {% else %}<div class="value muted" title="Chưa có lệnh bán lỗ nào nên không chia được — đây không phải là 0.">—</div>{% endif %}</div>
-    <div class="card"><div class="label muted" title="Sụt giảm sâu nhất từ đỉnh vốn = (đỉnh − đáy)/đỉnh. Vượt MAX_DRAWDOWN_PCT → circuit-breaker đóng băng auto.">Max drawdown</div>
-      <div class="value {{ 'neg' if p.max_drawdown_pct > 0 else '' }}">{{ "%.1f"|format(p.max_drawdown_pct) }}%</div></div>
+    <div class="card"><div class="label muted" title="Sụt giảm sâu nhất từ đỉnh vốn = (đỉnh − đáy)/đỉnh, tính trên equity theo giá thị trường từng giờ (gồm cả lỗ chưa chốt). Đây là mức tệ nhất đã qua; circuit-breaker dùng mức sụt giảm HIỆN TẠI.">Max drawdown</div>
+      {% set dd = max_dd if max_dd is not none else p.max_drawdown_pct %}
+      <div class="value {{ 'neg' if dd > 0 else '' }}">{{ "%.1f"|format(dd) }}%</div>
+      {% if max_dd is none %}<div class="muted fs-12">theo lệnh đã chốt, chưa tính lỗ đang treo</div>{% endif %}</div>
   </div>
 
   <div class="muted fs-12 mb-4">{% if mtm %}Equity (giá thị trường){% else %}Đường cong theo lệnh đã chốt (chưa có lịch sử equity theo giờ){% endif %}</div>

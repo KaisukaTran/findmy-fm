@@ -640,3 +640,43 @@ def test_performance_curve_ignores_the_previous_book(db):
     now = _old_and_new_book(db)
     for period in ("7d", "all"):
         assert eh.curve_for_period(db, period, now=now)[0] == [7000.0, 7001.0, 7002.0, 7003.0]
+
+
+# --- Performance panel: max drawdown is mark-to-market -------------------------
+
+
+def test_max_drawdown_from_is_the_deepest_fall_not_the_last_one():
+    t = datetime(2026, 9, 1)
+    dd = eh.max_drawdown_from([(t + k * H, v) for k, v in enumerate([100, 120, 90, 130, 117])])
+    assert dd["pct"] == pytest.approx(25.0) and dd["usd"] == 30
+    assert dd["peak_at"] == t + H and dd["trough_at"] == t + 2 * H
+    assert eh.max_drawdown_from([]) is None and eh.max_drawdown_from([(t, 0.0)]) is None
+
+
+def test_performance_panel_max_drawdown_counts_the_unrealized_trough(db, client):
+    """No losing sell at all, yet equity went 7000 -> 5250: the panel must say 25%, not 0%."""
+    now, base = eh.hour_floor(utcnow()), settings.account_equity
+    for k, eq in enumerate([base, base * 0.75, base]):
+        _snap(db, now - timedelta(hours=3 - k), equity=eq)
+    _seed_fills(db, [("AAA", "SELL", 1, 1.0, 0.0, 1.0, now - timedelta(hours=3), "pyramid:1:tp")])
+    from app import portfolio
+
+    assert portfolio.performance_view(db)["max_drawdown_pct"] == 0.0     # breaker fallback, as was
+    card = _card(client.get("/partials/performance?period=all").text, "Max drawdown")
+    assert "25.0%" in card and "theo lệnh đã chốt" not in card
+
+
+def test_performance_panel_says_so_when_drawdown_is_fills_based(client):
+    card = _card(client.get("/partials/performance?period=all").text, "Max drawdown")
+    assert "0.0%" in card and "theo lệnh đã chốt" in card
+
+
+def test_period_drawdown_ignores_a_deposit_and_seeds_all_with_start_capital(db, monkeypatch):
+    now, base = eh.hour_floor(utcnow()), settings.account_equity
+    db.add(Deposit(amount=1000.0, created_at=now - timedelta(hours=2, minutes=30)))
+    _snap(db, now - timedelta(hours=4), equity=base * 0.9)
+    _snap(db, now - timedelta(hours=3), equity=base * 0.9 + 1000.0)     # deposit is no recovery
+    _snap(db, now - timedelta(hours=2), equity=base * 0.8 + 1000.0)
+    db.commit()
+    assert eh.period_max_drawdown(db, "all", now=now) == pytest.approx(20.0)   # from start capital
+    assert eh.period_max_drawdown(db, "7d", now=now) == pytest.approx(100 / 9)  # local peak

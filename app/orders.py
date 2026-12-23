@@ -148,7 +148,7 @@ def _is_ladder_rung(order: PendingOrder) -> bool:
             and parts[3].isdigit() and int(parts[3]) >= 1)
 
 
-def _apply_cash_cap(db: Session, order: PendingOrder) -> None:
+def _apply_cash_cap(db: Session, order: PendingOrder) -> AuditLog | None:
     """HARD floor for BUYs: shrink ``order.quantity`` to the qty the available cash can fund
     (partial fill), so a fill can never push cash below ``cash_floor_usd``. Raise
     InsufficientCashError when not even a min-notional slice fits. No-op for SELL (exits are
@@ -165,20 +165,23 @@ def _apply_cash_cap(db: Session, order: PendingOrder) -> None:
     K7: a DCA rung whose affordable slice is below ``kss_partial_rung_min_pct`` of its quantity
     is REFUSED (InsufficientCashError, the order untouched and PENDING) instead of trimmed — a
     27% slice barely moves the average yet used to count as a whole rung for the take-profit
-    step. It waits in the queue until cash funds a real slice. Other BUYs keep the plain trim."""
+    step. It waits in the queue until cash funds a real slice. Other BUYs keep the plain trim.
+
+    Returns the ``partial_fill_cash`` audit row of a trim (None = untouched). A caller whose order
+    then does not go out must hand it to `_undo_cash_trim`: the trim belongs to one attempt."""
     if order.side != "BUY":
-        return
+        return None
     cash_floor = capital_scale.cash_floor_usd(db).value
     free = _free_cash(db) - cash_floor
     ref = order.price if order.price > 0 else (get_current_prices([order.symbol]).get(order.symbol) or 0.0)
     if ref <= 0:
-        return  # let _execute raise the explicit "no price" error
+        return None  # let _execute raise the explicit "no price" error
     unit_cost = ref * (1 + settings.slippage_pct / 100.0) * (1 + settings.taker_fee_pct / 100.0)
     if unit_cost <= 0:
-        return
+        return None
     affordable = (free / unit_cost) * (1 - 1e-9)  # epsilon: never round up over the floor
     if affordable >= order.quantity:
-        return  # full order fits within cash
+        return None  # full order fits within cash
     if affordable <= 0 or affordable * ref < settings.scan_min_notional:
         raise InsufficientCashError(
             f"thiếu tiền mặt: còn ${free:.2f} (giữ Cash ≥ ${cash_floor:.0f}) — "
@@ -192,9 +195,9 @@ def _apply_cash_cap(db: Session, order: PendingOrder) -> None:
         )
     requested = order.quantity
     order.quantity = affordable
-    audit.log(db, "orders", "partial_fill_cash", entity=order.symbol,
-              requested=round(requested, 8), filled=round(affordable, 8),
-              free_cash=round(free, 2), source_ref=order.source_ref)
+    record = audit.log(db, "orders", "partial_fill_cash", entity=order.symbol,
+                       requested=round(requested, 8), filled=round(affordable, 8),
+                       free_cash=round(free, 2), source_ref=order.source_ref)
     # A trim is the same cash-starvation signal as an outright refusal, just partial — the
     # dropped remainder (requested − affordable) never gets bought, silently, every time this
     # rung is touched again. Same alert, same per-order throttle, distinguished by reason.
@@ -202,6 +205,23 @@ def _apply_cash_cap(db: Session, order: PendingOrder) -> None:
     info = _note_rung_starved(db, order, reason="trimmed", needed_usd=dropped_usd)
     if info is not None:
         _notify_rung_starved([info])
+    return record
+
+
+def _undo_cash_trim(db: Session, order: PendingOrder, planned: float, trimmed: float,
+                    record: AuditLog | None) -> None:
+    """Give *order* back the quantity `_apply_cash_cap` took, when it did not go out after all.
+
+    A kept trim became the rung's new plan, and the next attempt measured its own trim — and the
+    ``kss_partial_rung_min_pct`` floor — against that: 100% → 55% → 30% of the real rung, each
+    step passing a 50% floor. The audit row goes too; it says a slice was bought. Nothing is
+    undone once the row is linked to an exchange order, which rests at the trimmed size."""
+    if trimmed >= planned or order.exchange_order_id is not None:
+        return
+    # A live retry may have shrunk it further by what the venue had already filled: keep that part.
+    order.quantity = planned if order.quantity == trimmed else order.quantity + planned - trimmed
+    if record is not None:
+        db.delete(record)
 
 
 # --- cash-starved rung alert (a rung refused for cash was total silence before this) -----
@@ -1075,10 +1095,13 @@ def _approve_in_slot(
     # is still ours to execute.
     _claim(db, order, status=APPROVED, reviewer=reviewer)
 
+    planned = trimmed = order.quantity
+    trim_record: AuditLog | None = None
     try:
         # HARD cash floor: partial-fill a BUY down to available cash (or refuse) BEFORE anything
         # is sent, so cash can never go negative; a refusal puts the order back as it was.
-        _apply_cash_cap(db, order)
+        trim_record = _apply_cash_cap(db, order)
+        trimmed = order.quantity
         fill = _execute(db, order, fill_price=fill_price)
     except ExitUnsellable:
         # Nothing on the venue to sell, ever — re-queuing would only re-run the same refusal
@@ -1094,6 +1117,7 @@ def _approve_in_slot(
         # would never reach the exchange and its session would wait forever. Any exchange
         # link _live_execute already stamped is kept — it is how a placed-but-unfilled order
         # stays tracked.
+        _undo_cash_trim(db, order, planned, trimmed, trim_record)
         order.status = PENDING
         order.reviewer = None
         order.decided_at = None
@@ -1828,6 +1852,8 @@ def _place_resting(db: Session, order: PendingOrder) -> bool:
     if order.status != PENDING:
         return False
 
+    planned = trimmed = order.quantity
+    trim_record: AuditLog | None = None
     if order.side == "BUY":
         if order.auto_veto or freeze_blocks(db, order):
             return False
@@ -1840,7 +1866,8 @@ def _place_resting(db: Session, order: PendingOrder) -> bool:
             )
             return False
         try:
-            _apply_cash_cap(db, order)  # may shrink the qty to what free cash funds
+            trim_record = _apply_cash_cap(db, order)  # may shrink the qty to what cash funds
+            trimmed = order.quantity
         except InsufficientCashError:
             return False
 
@@ -1852,6 +1879,7 @@ def _place_resting(db: Session, order: PendingOrder) -> bool:
         )
     except Exception as exc:  # exchange/filter error — stays queued, retried next cycle
         logger.exception("resting: placement failed for order %s", order.id)
+        _undo_cash_trim(db, order, planned, trimmed, trim_record)
         _note_placement_failure(order, f"{type(exc).__name__}: {exc}")
         return False
 
@@ -1864,6 +1892,7 @@ def _place_resting(db: Session, order: PendingOrder) -> bool:
     # reserved for exchange/filter errors (the branch above) and the synchronous placement call
     # in `_live_execute`, where 3 in a row really does mean something is stuck.
     if res.get("status") == "rejected" or res.get("raw_id") is None:
+        _undo_cash_trim(db, order, planned, trimmed, trim_record)
         return False
 
     order.exchange_order_id = str(res["raw_id"])

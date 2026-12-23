@@ -269,6 +269,10 @@ def summary_view(db: Session) -> dict:
         "cash": cash,
         "cash_pct": cash / eq * 100,
         "total_equity": total_equity,
+        # Held symbols with no price right now: every value above counts them as $0. Dust is left
+        # out (same rule as equity_history.write_live_snapshot): a dead dust coin is not an outage.
+        "unpriced": [p["symbol"] for p in positions
+                     if p["current_price"] <= 0 and p["total_cost"] >= DUST_USD],
     }
 
 
@@ -877,6 +881,7 @@ def performance_view(db: Session, period: str = "all") -> dict:
         "realized_pnl": realized,
         "unrealized_pnl": summary["unrealized_pnl"],
         "total_equity": final_equity,
+        "unpriced": summary["unpriced"],
         "wins": wins,
         "losses": losses,
         "closed": closed,

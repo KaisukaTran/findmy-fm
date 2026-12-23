@@ -1120,16 +1120,17 @@ def _live_execute(db: Session, order: PendingOrder) -> Fill:
                         "remaining %s", order.id, just_filled, order.quantity, remaining)
             order.quantity = remaining
 
-    ref_price = order.price if order.price > 0 else (
-        get_current_prices([order.symbol]).get(order.symbol) or 0.0
-    )
-    if ref_price <= 0:
-        raise ValueError(f"No price available to execute {order.symbol}")
-
-    # New exposure (BUY) is gated; exits (SELL) are never blocked. `freeze_blocks` exempts a
-    # DCA-ladder rung of a still-active dca_down session from the freeze by default — see its
-    # docstring for the measured reasoning.
+    # New exposure (BUY) is gated; exits (SELL) are never blocked. The reference price exists only
+    # for the notional cap, so it is looked up for a BUY alone: a SELL that waited on it was held
+    # back whenever the price feed was down, while the venue prices a MARKET order itself.
+    # `freeze_blocks` exempts a DCA-ladder rung of a still-active dca_down session from the freeze
+    # by default — see its docstring for the measured reasoning.
     if order.side == "BUY":
+        ref_price = order.price if order.price > 0 else (
+            get_current_prices([order.symbol]).get(order.symbol) or 0.0
+        )
+        if ref_price <= 0:
+            raise ValueError(f"No price available to execute {order.symbol}")
         if freeze_blocks(db, order):
             raise ValueError("circuit-breaker frozen — live BUY blocked")
         notional = ref_price * order.quantity

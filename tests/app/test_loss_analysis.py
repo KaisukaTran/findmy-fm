@@ -39,7 +39,20 @@ def test_tag_mapping():
     assert portfolio._loss_tag("pyramid:2:sl") == "KSS-SL"
     assert portfolio._loss_tag("pyramid:2:trailing") == "KSS-Trail"
     assert portfolio._loss_tag("pyramid:2:tp") == "KSS-TP?"
+    assert portfolio._loss_tag("pyramid:2:deadline") == "KSS-Deadline"
+    assert portfolio._loss_tag("pyramid:2:trail_sl") == "KSS-TrailSL"
+    assert portfolio._loss_tag("pyramid:2:something_new") == "Khác"
     assert portfolio._loss_tag(None) == "Khác"
+
+
+def test_deadline_and_trail_sl_losses_are_not_other(db):
+    _loss(db, "AAA", -30.0, "pyramid:1:deadline")
+    _loss(db, "BBB", -2.0, "pyramid:2:trail_sl")
+    db.commit()
+    a = portfolio.loss_analysis(db)
+    assert a["by_cause"] == {"KSS-Deadline": {"count": 1, "total": -30.0},
+                             "KSS-TrailSL": {"count": 1, "total": -2.0}}
+    assert all(r["reason"] != r["tag"] for r in a["rows"])   # each tag has its own explanation
 
 
 def test_empty_is_clean(db):

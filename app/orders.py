@@ -14,9 +14,12 @@ Position is the derived running state per symbol.
 from __future__ import annotations
 
 import logging
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.orm import Session
 
 from app import audit, capital_scale, runtime
@@ -145,7 +148,7 @@ def _is_ladder_rung(order: PendingOrder) -> bool:
             and parts[3].isdigit() and int(parts[3]) >= 1)
 
 
-def _apply_cash_cap(db: Session, order: PendingOrder) -> None:
+def _apply_cash_cap(db: Session, order: PendingOrder) -> AuditLog | None:
     """HARD floor for BUYs: shrink ``order.quantity`` to the qty the available cash can fund
     (partial fill), so a fill can never push cash below ``cash_floor_usd``. Raise
     InsufficientCashError when not even a min-notional slice fits. No-op for SELL (exits are
@@ -162,20 +165,23 @@ def _apply_cash_cap(db: Session, order: PendingOrder) -> None:
     K7: a DCA rung whose affordable slice is below ``kss_partial_rung_min_pct`` of its quantity
     is REFUSED (InsufficientCashError, the order untouched and PENDING) instead of trimmed — a
     27% slice barely moves the average yet used to count as a whole rung for the take-profit
-    step. It waits in the queue until cash funds a real slice. Other BUYs keep the plain trim."""
+    step. It waits in the queue until cash funds a real slice. Other BUYs keep the plain trim.
+
+    Returns the ``partial_fill_cash`` audit row of a trim (None = untouched). A caller whose order
+    then does not go out must hand it to `_undo_cash_trim`: the trim belongs to one attempt."""
     if order.side != "BUY":
-        return
+        return None
     cash_floor = capital_scale.cash_floor_usd(db).value
     free = _free_cash(db) - cash_floor
     ref = order.price if order.price > 0 else (get_current_prices([order.symbol]).get(order.symbol) or 0.0)
     if ref <= 0:
-        return  # let _execute raise the explicit "no price" error
+        return None  # let _execute raise the explicit "no price" error
     unit_cost = ref * (1 + settings.slippage_pct / 100.0) * (1 + settings.taker_fee_pct / 100.0)
     if unit_cost <= 0:
-        return
+        return None
     affordable = (free / unit_cost) * (1 - 1e-9)  # epsilon: never round up over the floor
     if affordable >= order.quantity:
-        return  # full order fits within cash
+        return None  # full order fits within cash
     if affordable <= 0 or affordable * ref < settings.scan_min_notional:
         raise InsufficientCashError(
             f"thiếu tiền mặt: còn ${free:.2f} (giữ Cash ≥ ${cash_floor:.0f}) — "
@@ -189,9 +195,9 @@ def _apply_cash_cap(db: Session, order: PendingOrder) -> None:
         )
     requested = order.quantity
     order.quantity = affordable
-    audit.log(db, "orders", "partial_fill_cash", entity=order.symbol,
-              requested=round(requested, 8), filled=round(affordable, 8),
-              free_cash=round(free, 2), source_ref=order.source_ref)
+    record = audit.log(db, "orders", "partial_fill_cash", entity=order.symbol,
+                       requested=round(requested, 8), filled=round(affordable, 8),
+                       free_cash=round(free, 2), source_ref=order.source_ref)
     # A trim is the same cash-starvation signal as an outright refusal, just partial — the
     # dropped remainder (requested − affordable) never gets bought, silently, every time this
     # rung is touched again. Same alert, same per-order throttle, distinguished by reason.
@@ -199,6 +205,23 @@ def _apply_cash_cap(db: Session, order: PendingOrder) -> None:
     info = _note_rung_starved(db, order, reason="trimmed", needed_usd=dropped_usd)
     if info is not None:
         _notify_rung_starved([info])
+    return record
+
+
+def _undo_cash_trim(db: Session, order: PendingOrder, planned: float, trimmed: float,
+                    record: AuditLog | None) -> None:
+    """Give *order* back the quantity `_apply_cash_cap` took, when it did not go out after all.
+
+    A kept trim became the rung's new plan, and the next attempt measured its own trim — and the
+    ``kss_partial_rung_min_pct`` floor — against that: 100% → 55% → 30% of the real rung, each
+    step passing a 50% floor. The audit row goes too; it says a slice was bought. Nothing is
+    undone once the row is linked to an exchange order, which rests at the trimmed size."""
+    if trimmed >= planned or order.exchange_order_id is not None:
+        return
+    # A live retry may have shrunk it further by what the venue had already filled: keep that part.
+    order.quantity = planned if order.quantity == trimmed else order.quantity + planned - trimmed
+    if record is not None:
+        db.delete(record)
 
 
 # --- cash-starved rung alert (a rung refused for cash was total silence before this) -----
@@ -381,24 +404,68 @@ def list_pending(db: Session, status: str | None = None, limit: int = 100, offse
 
 
 # --- decisions ----------------------------------------------------------
+#
+# One order is decided ONCE. The scheduler thread and the API's worker threads each hold their
+# own DB session, and the automated passes read a batch of rows and then spend seconds on the
+# network fetching prices/candles: a decision taken in that window used to be invisible to them
+# (the row was served from the session's identity map), so an order the operator had just
+# approved filled twice and one they had just rejected filled anyway. Two layers close it:
+#   * `_claim` — a conditional UPDATE, so the DATABASE says whether the row is still decidable;
+#   * `_execution_slot` — covers the stretches where a live execution commits mid-way (an
+#     exchange link, a fill booked by a cancel) and the row is legitimately APPROVED on disk
+#     while its order is still going out, plus the fill hook after the fill's own commit.
+
+_ACTIONABLE = (PENDING, APPROVED)
+_executing: set[int] = set()
+_executing_guard = threading.Lock()
+
+
+@contextmanager
+def _execution_slot(order_id: int) -> Iterator[None]:
+    """Hold *order_id* for this thread; ValueError when another one is already deciding it."""
+    with _executing_guard:
+        if order_id in _executing:
+            raise ValueError(f"Order {order_id} is already being executed")
+        _executing.add(order_id)
+    try:
+        yield
+    finally:
+        with _executing_guard:
+            _executing.discard(order_id)
+
+
+def _claim(db: Session, order: PendingOrder, **values) -> None:
+    """Atomically move *order* out of an actionable state, or raise ValueError (writing nothing)
+    when someone else decided it first. No commit: a crash before the caller's own commit rolls
+    the row back to where it was, so a claim can never strand an order. APPROVED stays claimable
+    — a row left there by an older crash must remain approvable by hand."""
+    won = db.execute(
+        update(PendingOrder)
+        .where(PendingOrder.id == order.id, PendingOrder.status.in_(_ACTIONABLE))
+        .values(decided_at=utcnow(), **values)
+        .execution_options(synchronize_session=False)
+    ).rowcount
+    db.refresh(order)
+    if not won:
+        raise ValueError(f"Order {order.id} is not actionable (status={order.status})")
 
 
 def reject_order(
     db: Session, order_id: int, reason: str = "", reviewer: str | None = None
 ) -> PendingOrder:
-    order = _get_pending(db, order_id)
-    order.status = REJECTED
-    order.reject_reason = reason
-    order.reviewer = reviewer
-    order.decided_at = utcnow()
-    db.commit()
+    with _execution_slot(order_id):
+        order = _get_pending(db, order_id)
+        _claim(db, order, status=REJECTED, reject_reason=reason, reviewer=reviewer)
+        db.commit()
     db.refresh(order)
     return order
 
 
 def approve_all(db: Session, reviewer: str | None = "dashboard") -> list[int]:
-    """Approve (paper-execute) every currently pending order. Returns approved ids."""
-    ids = [o.id for o in db.query(PendingOrder).filter(PendingOrder.status == PENDING).all()]
+    """Approve (paper-execute) every currently pending order. Returns approved ids. A STOP row is
+    a protective stop already resting on the venue, not a decision waiting for anyone."""
+    ids = [o.id for o in db.query(PendingOrder).filter(
+        PendingOrder.status == PENDING, PendingOrder.order_type != "STOP").all()]
     done = []
     for oid in ids:
         try:
@@ -412,9 +479,14 @@ def approve_all(db: Session, reviewer: str | None = "dashboard") -> list[int]:
 def reject_all(db: Session, reason: str = "", reviewer: str | None = "dashboard") -> list[int]:
     """Reject every currently pending order. Returns rejected ids."""
     ids = [o.id for o in db.query(PendingOrder).filter(PendingOrder.status == PENDING).all()]
+    done = []
     for oid in ids:
-        reject_order(db, oid, reason=reason, reviewer=reviewer)
-    return ids
+        try:
+            reject_order(db, oid, reason=reason, reviewer=reviewer)
+            done.append(oid)
+        except ValueError:  # decided by someone else since the query — keep going
+            continue
+    return done
 
 
 def auto_approve_by_policy(db: Session) -> list[int]:
@@ -429,21 +501,50 @@ def auto_approve_by_policy(db: Session) -> list[int]:
     a SELL (never gated) and a DCA-ladder rung exempted by `freeze_blocks` both still go
     through here while frozen; every other automated BUY still raises there and is skipped by
     the existing `except ValueError`.
+
+    Paper touch model: a KSS LIMIT is filled by the candle that traded through it, never by this
+    pass's price sample. With `auto_trade` on, `auto_fill_due_orders` has just made that decision
+    for every one of them, so this pass leaves them alone — it used to run straight after a
+    refusal and fill the very same order at market. With `auto_trade` off nothing else would ever
+    fill them, so the same candles are asked here.
     """
     if not settings.autoapprove_enabled:
         return []
-    pend = db.query(PendingOrder).filter(PendingOrder.status == PENDING).all()
+    pend = (
+        db.query(PendingOrder)
+        .filter(
+            PendingOrder.status == PENDING,
+            # Same two exclusions as `auto_fill_due_orders`: an order resting on the venue is the
+            # venue's to fill, and a stop's trigger sits below the market, so `due` below would
+            # read it as a sell to make right now.
+            PendingOrder.exchange_order_id.is_(None),
+            PendingOrder.order_type != "STOP",
+        )
+        .all()
+    )
     if not pend:
         return []
     market = get_current_prices(list({o.symbol for o in pend}))
     # Resolved once per policy pass (not once per order) — same reasoning as batching the price
     # fetch above: every order in this pass is judged against the SAME ceiling.
     notional_cap = capital_scale.autoapprove_notional_cap_usd(db).value
+    touch_ids: set[int] = set()
+    touches: dict[str, list] = {}
+    if touch_model_active():
+        limits = [o for o in pend if o.source == "kss" and o.order_type == "LIMIT" and o.price > 0]
+        touch_ids = {o.id for o in limits}
+        if not settings.auto_trade:
+            touches = _touch_candles(limits)
+    held: list[PendingOrder] = []  # touch-model BUYs a gate stopped: they need a FRESH touch
     approved: list[int] = []
     for o in pend:
+        if o.id in touch_ids and settings.auto_trade:
+            continue
         # Exit SELLs reduce risk — never let a (possibly stale) veto trap them; only a
         # vetoed BUY (new risk) is held back.
         if o.auto_veto and o.side == "BUY":
+            if o.id in touch_ids:
+                held.append(o)
             continue
         if o.source not in settings.autoapprove_sources:
             continue
@@ -457,7 +558,11 @@ def auto_approve_by_policy(db: Session) -> list[int]:
         # (A KSS dip-buy must wait for the actual dip; approving it early defeats the DCA
         #  ladder and overpays. MARKET orders — TP/stop exits — are always due.)
         mkt = market.get(o.symbol) or 0.0
-        if o.order_type == "MARKET":
+        fill_price: float | None = None
+        if o.id in touch_ids and o.symbol in touches:
+            fill_price = _touch_fill_price(o, touches[o.symbol])
+            due = fill_price is not None
+        elif o.order_type == "MARKET":
             due = True
         elif o.side == "BUY":
             due = o.price > 0 and 0 < mkt <= o.price
@@ -466,10 +571,14 @@ def auto_approve_by_policy(db: Session) -> list[int]:
         if not due:
             continue
         try:
-            approve_order(db, o.id, reviewer="auto-approver")
+            approve_order(db, o.id, reviewer="auto-approver", fill_price=fill_price)
         except ValueError:  # insufficient cash / no price — skip, retry next tick
+            if fill_price is not None and o.side == "BUY":
+                held.append(o)
             continue
         approved.append(o.id)
+    if held:
+        reset_pending_buy_touch_windows(db, held)
     return approved
 
 
@@ -761,8 +870,10 @@ def auto_fill_due_orders(db: Session) -> list[int]:
         )
         .all()
     )
-    # Never act on a rung whose session has ended, however it came to be queued again.
-    pend = [o for o in pend if session_still_going(db, o.source_ref)]
+    # Never act on a rung whose session has ended, however it came to be queued again. BUYs only:
+    # a deadline / stop close marks its session STOPPED in the same breath as it queues the exit,
+    # so filtering SELLs too held back exactly the orders that take the position out.
+    pend = [o for o in pend if o.side == "SELL" or session_still_going(db, o.source_ref)]
     if not pend:
         return []
     prices = get_current_prices(list({o.symbol for o in pend}))
@@ -954,7 +1065,18 @@ def approve_order(
     Human reviewer 'dashboard' is never blocked, whatever `freeze_blocks` would say.
     ``fill_price`` (paper touch model only): the price a 1-minute candle handed this LIMIT —
     the simulated fill takes it as-is (maker fee, no slippage). Ignored on the live path.
+
+    Raises ValueError when the order was decided elsewhere (see `_claim`) — it never fills twice
+    and a rejected order never fills.
     """
+    with _execution_slot(order_id):
+        return _approve_in_slot(db, order_id, reviewer, fill_price)
+
+
+def _approve_in_slot(
+    db: Session, order_id: int, reviewer: str | None, fill_price: float | None,
+) -> Fill:
+    """`approve_order`'s body; the caller holds the order's execution slot."""
     from app.circuit import AUTO_REVIEWERS  # lazy — circuit imports portfolio which is fine
     order = _get_pending(db, order_id)
     # The freeze stops NEW RISK, never an exit. This check had no side condition, so a frozen
@@ -969,15 +1091,17 @@ def approve_order(
     # both BEFORE any state change (cash cap, status) so a refusal leaves the order as queued.
     _refuse_if_market_halted(db, order)
     _refuse_if_not_marketable(db, order, reviewer, fill_price)
-    # HARD cash floor: partial-fill a BUY down to available cash (or reject) BEFORE any state
-    # change, so cash can never go negative and a reject leaves the order untouched (PENDING).
-    _apply_cash_cap(db, order)
-    order.status = APPROVED
-    order.reviewer = reviewer
-    order.decided_at = utcnow()
-    db.flush()
+    # Everything above may have waited on the network: only the database can say whether the row
+    # is still ours to execute.
+    _claim(db, order, status=APPROVED, reviewer=reviewer)
 
+    planned = trimmed = order.quantity
+    trim_record: AuditLog | None = None
     try:
+        # HARD cash floor: partial-fill a BUY down to available cash (or refuse) BEFORE anything
+        # is sent, so cash can never go negative; a refusal puts the order back as it was.
+        trim_record = _apply_cash_cap(db, order)
+        trimmed = order.quantity
         fill = _execute(db, order, fill_price=fill_price)
     except ExitUnsellable:
         # Nothing on the venue to sell, ever — re-queuing would only re-run the same refusal
@@ -993,6 +1117,7 @@ def approve_order(
         # would never reach the exchange and its session would wait forever. Any exchange
         # link _live_execute already stamped is kept — it is how a placed-but-unfilled order
         # stays tracked.
+        _undo_cash_trim(db, order, planned, trimmed, trim_record)
         order.status = PENDING
         order.reviewer = None
         order.decided_at = None
@@ -1007,14 +1132,7 @@ def approve_order(
     db.commit()
     db.refresh(fill)
 
-    # Notify KSS strategy of the fill (lazy import to avoid a circular dependency).
-    if order.source == "kss" and order.source_ref:
-        try:
-            from app.kss.service import handle_fill_event
-
-            handle_fill_event(db, order.source_ref, fill.quantity, fill.price)
-        except Exception as exc:  # a strategy hook must never corrupt the fill
-            logger.exception("KSS fill hook failed for %s: %s", order.source_ref, exc)
+    _fire_fill_hook(db, order, fill.quantity, fill.price)
 
     # Best-effort Telegram trade/risk alert — must never break or delay the fill.
     try:
@@ -1025,6 +1143,36 @@ def approve_order(
         logger.debug("fill_alert failed for fill %s", fill.id)
 
     return fill
+
+
+def _fire_fill_hook(db: Session, order: PendingOrder, qty: float, price: float) -> None:
+    """Tell the KSS strategy about a fill that is ALREADY COMMITTED. Never raises: a strategy
+    hook must never corrupt the fill.
+
+    A failure is rolled back first — the hook mutates the wave and the session before its own
+    commit, and the caller's next commit used to persist whichever half of that had been done.
+    Discarded whole, the wave stays `sent`, which is exactly what `service.replay_lost_fill_hooks`
+    looks for on the next guard tick / cycle.
+    """
+    if order.source != "kss" or not order.source_ref:
+        return
+    order_id, symbol, ref = order.id, order.symbol, order.source_ref
+    try:
+        from app.kss.service import handle_fill_event
+
+        handle_fill_event(db, ref, qty, price)
+    except Exception as exc:
+        db.rollback()
+        logger.exception(
+            "KSS FILL HOOK FAILED for order %s (%s): the fill of %s @ %s is booked but its session "
+            "does not know about it yet", order_id, ref, qty, price)
+        try:
+            audit.log(db, "orders", "fill_hook_failed", entity=f"order:{order_id}", symbol=symbol,
+                      source_ref=ref, qty=qty, price=price, error=type(exc).__name__)
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.exception("could not record fill_hook_failed for order %s", order_id)
 
 
 # --- execution dispatch (paper by default; live only when explicitly on) ---
@@ -1141,7 +1289,7 @@ def _live_execute(db: Session, order: PendingOrder) -> Fill:
                 f"{notional_cap:.2f}"
             )
 
-    # A risk exit (sl / trailing / trail_sl / deadline) is a MARKET SELL for the whole position
+    # A market exit (sl / trailing / trail_sl / deadline / tp) is a MARKET SELL for the whole position
     # — and under the resting model the SAME position is already promised to the session's
     # resting take-profit, which LOCKS the coins on the venue. Sent as-is the exit is refused
     # with -2010 insufficient balance, the guard retries it every 90 s, and the session stays
@@ -1150,15 +1298,17 @@ def _live_execute(db: Session, order: PendingOrder) -> Fill:
     # PUMP drifted from −1.8% to −18%. The take-profit comes off the book FIRST, then the exit
     # is sized to what the venue actually holds (a testnet reset had left the wallet short of
     # the booked quantity, which is the other way the same order is refused forever).
+    # Retiring is keyed on what actually rests, not on the maker switch: `_maintain_live_stop`
+    # puts a stop on the venue with MAKER_ORDERS off as well, and it locks the coins just the same.
     if (
-        resting_model_active()
-        and order.side == "SELL"
+        order.side == "SELL"
         and order.order_type == "MARKET"
-        and _is_risk_exit(order.source_ref)
+        and _is_market_exit(order.source_ref)
     ):
-        if str(order.source_ref).startswith("pyramid:"):
-            _retire_sibling_tp(db, order)
-        _size_exit_to_venue(db, order)
+        retired = (_retire_sibling_exits(db, order)
+                   if str(order.source_ref).startswith("pyramid:") else 0)
+        if retired or resting_model_active():
+            _size_exit_to_venue(db, order)
 
     pair = live_provider().pair(order.symbol)
     # An entry must actually fill. A post-only BUY at the market is rejected outright (-2010),
@@ -1474,14 +1624,11 @@ def _book_delta(db: Session, order: PendingOrder, res: dict) -> bool:
             "LIVE reconciled fill order %s: %s %s %s @ %s (status=%s)",
             order.id, order.side, delta, order.symbol, avg, status,
         )
-        # Advance the KSS ladder on the booked quantity (same hook approve_order fires).
-        if order.source == "kss" and order.source_ref:
-            try:
-                from app.kss.service import handle_fill_event
-
-                handle_fill_event(db, order.source_ref, delta, avg)
-            except Exception as exc:  # a strategy hook must never corrupt the fill
-                logger.exception("KSS fill hook failed for %s: %s", order.source_ref, exc)
+        # Advance the KSS ladder on the booked quantity (same hook approve_order fires). The fill
+        # is committed first: a failing hook is rolled back, and that must not take a fill the
+        # venue really made with it (`_cancel_resting` drops the link right after this returns).
+        db.commit()
+        _fire_fill_hook(db, order, delta, avg)
         try:
             from app import notify
 
@@ -1504,18 +1651,19 @@ class ExitUnsellable(ValueError):
     order REJECTED instead of re-queuing it."""
 
 
-def _is_risk_exit(source_ref: str | None) -> bool:
-    """A MARKET SELL that realises risk already taken: ``pyramid:{id}:<kind>`` with any kind
-    but ``tp`` (``:tp`` is the resting exit itself), or an ``orphan:*`` sweep of inventory no
-    session covers."""
+def _is_market_exit(source_ref: str | None) -> bool:
+    """Whether a MARKET SELL with this ref exits a whole KSS position: ``pyramid:{id}:<kind>``, or
+    an ``orphan:*`` sweep of inventory no session covers. ``:tp`` counts — the resting take-profit
+    shares that ref but is a LIMIT; the MARKET one is the dynamic / trail-after-tp exit, and
+    leaving it out had it refused -2010 behind its own session's resting stop on every tick."""
     ref = str(source_ref or "")
     if ref.startswith("orphan:"):
         return True
     parts = ref.split(":")
-    return len(parts) == 3 and parts[0] == "pyramid" and parts[2] != "tp"
+    return len(parts) == 3 and parts[0] == "pyramid"
 
 
-def _retire_sibling_tp(db: Session, exit_order: PendingOrder) -> None:
+def _retire_sibling_exits(db: Session, exit_order: PendingOrder) -> int:
     """Take the session's resting exit(s) off the book before its market exit goes out.
 
     Covers both a resting take-profit LIMIT (``pyramid:{sid}:tp``) and a resting
@@ -1528,16 +1676,27 @@ def _retire_sibling_tp(db: Session, exit_order: PendingOrder) -> None:
     the way ``sync_resting_tp`` retires a dead session's TP, so the next pass cannot re-place
     it in front of the exit. A refused cancel does NOT hold the exit: the row is retired anyway
     (its link is kept, so ``sync_resting_orders``/the next ``_maintain_live_stop`` tick keeps
-    trying the cancel) and the exit is then sized to what the venue reports as free.
+    trying the cancel) and the exit is then sized to what the venue reports as free. With the
+    maker model off no such pass exists, so there the row stays PENDING and the exit's own retry
+    is what tries the cancel again.
+
+    A sibling already REJECTED but still linked (arming trail-after-tp retires the resting
+    take-profit that way) locks the coins until its cancel lands, so it is taken off here too.
+    Returns how many siblings were found.
     """
     sid = str(exit_order.source_ref).split(":")[1]
     rows = (
         db.query(PendingOrder)
         .filter(
-            PendingOrder.status == PENDING,
+            PendingOrder.id != exit_order.id,
             PendingOrder.side == "SELL",
+            PendingOrder.order_type != "MARKET",
             PendingOrder.source_ref.in_([f"pyramid:{sid}:tp", f"pyramid:{sid}:stop"]),
             PendingOrder.exchange_order_id.isnot(None),
+            (PendingOrder.status == PENDING)
+            | ((PendingOrder.status == REJECTED)
+               & (PendingOrder.exchange_status.is_(None)
+                  | PendingOrder.exchange_status.notin_(_TERMINAL_EXCHANGE_STATUS))),
         )
         .all()
     )
@@ -1549,6 +1708,10 @@ def _retire_sibling_tp(db: Session, exit_order: PendingOrder) -> None:
                 "placing the exit against the venue's free balance",
                 exit_order.id, kind, sibling.id,
             )
+            if not resting_model_active():
+                continue
+        if sibling.status != PENDING:
+            continue  # retired before, or the cancel found it filled (EXECUTED) — leave it so
         sibling.status = REJECTED
         sibling.reviewer = "resting-tp" if kind == "tp" else "resting-stop"
         sibling.reject_reason = f"resting-{kind}: superseded by market exit"
@@ -1558,6 +1721,7 @@ def _retire_sibling_tp(db: Session, exit_order: PendingOrder) -> None:
                   entity=f"order:{sibling.id}", symbol=sibling.symbol, exit_order=exit_order.id)
     if rows:
         db.flush()
+    return len(rows)
 
 
 def _size_exit_to_venue(db: Session, order: PendingOrder) -> None:
@@ -1682,6 +1846,14 @@ def _place_resting(db: Session, order: PendingOrder) -> bool:
     from app import execution
     from app.data.providers import live_provider
 
+    # The pass places its batch one venue call at a time, so the operator can have rejected this
+    # row since it was loaded; placing it anyway would leave it live until the next pass.
+    db.refresh(order)
+    if order.status != PENDING:
+        return False
+
+    planned = trimmed = order.quantity
+    trim_record: AuditLog | None = None
     if order.side == "BUY":
         if order.auto_veto or freeze_blocks(db, order):
             return False
@@ -1694,7 +1866,8 @@ def _place_resting(db: Session, order: PendingOrder) -> bool:
             )
             return False
         try:
-            _apply_cash_cap(db, order)  # may shrink the qty to what free cash funds
+            trim_record = _apply_cash_cap(db, order)  # may shrink the qty to what cash funds
+            trimmed = order.quantity
         except InsufficientCashError:
             return False
 
@@ -1706,6 +1879,7 @@ def _place_resting(db: Session, order: PendingOrder) -> bool:
         )
     except Exception as exc:  # exchange/filter error — stays queued, retried next cycle
         logger.exception("resting: placement failed for order %s", order.id)
+        _undo_cash_trim(db, order, planned, trimmed, trim_record)
         _note_placement_failure(order, f"{type(exc).__name__}: {exc}")
         return False
 
@@ -1718,6 +1892,7 @@ def _place_resting(db: Session, order: PendingOrder) -> bool:
     # reserved for exchange/filter errors (the branch above) and the synchronous placement call
     # in `_live_execute`, where 3 in a row really does mean something is stuck.
     if res.get("status") == "rejected" or res.get("raw_id") is None:
+        _undo_cash_trim(db, order, planned, trimmed, trim_record)
         return False
 
     order.exchange_order_id = str(res["raw_id"])
@@ -1970,6 +2145,9 @@ def _get_pending(db: Session, order_id: int) -> PendingOrder:
     order = db.get(PendingOrder, order_id)
     if order is None:
         raise ValueError(f"Order {order_id} not found")
-    if order.status not in (PENDING, APPROVED):
+    if order in db.dirty:
+        db.flush()  # autoflush is off, and the refresh below would drop the caller's edits
+    db.refresh(order)  # never decide on the identity map's copy — another session may have acted
+    if order.status not in _ACTIONABLE:
         raise ValueError(f"Order {order_id} is not actionable (status={order.status})")
     return order

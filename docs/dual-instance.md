@@ -8,6 +8,11 @@ Two independent app instances run side by side on this machine:
 
 They share the same git repo and `.venv` but are otherwise fully isolated:
 
+> **Correction, 2026-12-23.** The table below is the intended layout, not what runs today.
+> `D:\FINDMY` has branch `live` checked out and runs the **paper** book (`data/findmy.db`,
+> `LIVE_TRADING=false`). The `data/live.db` in that folder is an old database from September.
+> The state of `D:\FINDMY-live` was not checked.
+
 | | paper | live |
 |---|---|---|
 | git worktree / branch | `d:\FINDMY` @ `dev` (or a feature branch) | `d:\FINDMY-live` @ `live` |

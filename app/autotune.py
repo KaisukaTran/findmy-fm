@@ -91,8 +91,7 @@ _GATE_HEADROOM = 0.8
 def _apply(db: Session, key: str, value: float, reason: str) -> dict:
     """Change one knob, persist it (so a restart keeps the correction) and record why."""
     before = getattr(settings, key)
-    setattr(settings, key, value)
-    runtime.set(db, f"kss:{key}", value)
+    runtime.apply_kss_setting(db, key, value, "autotune")
     logger.warning("autotune: %s %.4f -> %.4f (%s)", key, before, value, reason)
     audit.log(db, "autotune", "autotune", entity=key,
               before=round(before, 4), after=round(value, 4), reason=reason)
@@ -330,8 +329,7 @@ def learn_from_outcomes(db: Session) -> dict | None:
     if abs(target - current) < 1e-9:
         return None  # already at the clamp
 
-    settings.autotune_tp_atr_mult = round(target, 4)
-    runtime.set(db, "kss:autotune_tp_atr_mult", settings.autotune_tp_atr_mult)
+    runtime.apply_kss_setting(db, "autotune_tp_atr_mult", round(target, 4), "autotune")
     runtime.set(db, _LEARN_WATERMARK_KEY, max(o["id"] for o in outcomes))
     logger.warning("autotune: tp_atr_mult %.3f -> %.3f (%s)", current, target, reason)
     audit.log(db, "autotune", "autotune_learn", entity="autotune_tp_atr_mult",

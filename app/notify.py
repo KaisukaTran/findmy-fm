@@ -379,7 +379,7 @@ def _recent_skip_count(db, action: str, hours: float = 24.0) -> tuple[int, list[
 
 def build_digest(db) -> str:
     """Compact periodic snapshot: equity, today's realized P&L, all-time realized, open counts."""
-    from app import pnlcal, portfolio
+    from app import pnlcal, portfolio, scoreboard
     from app.kss import service as kss_service
 
     s = portfolio.summary_view(db)
@@ -402,6 +402,7 @@ def build_digest(db) -> str:
         f"Vị thế {s['positions_count']} · KSS {ksum['active_sessions']} active · "
         f"Pending {s['pending_count']}"
         + rs_line
+        + f"\n{scoreboard.summary_line(db)}"
     )
 
 
@@ -426,6 +427,7 @@ def maybe_send_digest(db) -> bool:
 _HELP_TEXT = (
     "Lệnh khả dụng:\n"
     "  /summary   — equity, cash, P&L (đã/chưa chốt)\n"
+    "  /score     — bảng điểm: NAV so với tiền mặt / BTC, sụt giảm, phiên kẹt\n"
     "  /status    — automation + chỉ số breaker\n"
     "  /pending   — lệnh chờ duyệt\n"
     "  /positions — vị thế đang mở\n"
@@ -446,8 +448,14 @@ _HELP_TEXT = (
 _TG_LIST_CAP = 30
 
 
+def _cmd_score(db) -> str:
+    from app import scoreboard
+
+    return scoreboard.telegram_text(db)
+
+
 def _cmd_summary(db) -> str:
-    from app import portfolio
+    from app import portfolio, scoreboard
 
     s = portfolio.summary_view(db)
     return (
@@ -458,7 +466,8 @@ def _cmd_summary(db) -> str:
         f"Realized:   ${s['realized_pnl']:,.2f} ({s['realized_pct']:+.2f}%)\n"
         f"Unrealized: ${s['unrealized_pnl']:,.2f} ({s['unrealized_pct']:+.2f}%)\n"
         f"Trades {s['total_trades']} · Pending {s['pending_count']} · "
-        f"Positions {s['positions_count']}"
+        f"Positions {s['positions_count']}\n"
+        + scoreboard.summary_line(db)
     ) + maxdca_summary_line(db)
 
 
@@ -538,9 +547,11 @@ def _cmd_trade(db, arg: str = "") -> str:
 
 
 def _cmd_status(db) -> str:
-    from app import circuit, runtime, scheduler
+    from app import circuit, runtime, scheduler, scoreboard, timefmt
 
     rt, cb = runtime.state(db), circuit.metrics(db)
+    brk = scoreboard.breaker_view(db)
+    since = f"{timefmt.local_dt(brk['since'])} ({brk['duration_text']})" if brk["since"] else "-"
     return "\n".join([
         "--- FINDMY-FM status ---",
         f"full_auto:   {rt['full_auto']}",
@@ -548,6 +559,7 @@ def _cmd_status(db) -> str:
         f"autoapprove: {rt['autoapprove']}",
         f"frozen:      {rt['frozen']}",
         f"frozen_reason: {rt['frozen_reason'] or '-'}",
+        f"frozen_since: {since}",
         f"scheduler:   {'running' if scheduler.is_running() else 'stopped'}",
         f"drawdown:    {cb['drawdown_pct']:.2f}%",
         f"daily_loss:  {cb['daily_loss_pct']:.2f}%",
@@ -558,6 +570,7 @@ def _cmd_status(db) -> str:
 # token -> read-only handler (state-changing commands live in _handle_control)
 _INFO_COMMANDS = {
     "summary": _cmd_summary,
+    "score": _cmd_score,
     "pending": _cmd_pending,
     "positions": _cmd_positions,
     "position": _cmd_positions,
@@ -602,14 +615,14 @@ def _handle_control(db, token: str, arg: str) -> str:
         state = "ON (scheduler đã chạy)" if on else "OFF (scheduler đã dừng)"
         return f"Full-Auto: {state}."
     if token == "freeze":
-        from app import runtime
+        from app import circuit
 
-        runtime.freeze(db, "telegram")
+        circuit.freeze(db, "telegram", by="telegram")
         return "Breaker frozen (auto-approve blocked; manual approval still works)."
     if token == "reset":
         from app import circuit
 
-        circuit.reset(db)
+        circuit.reset(db, by="telegram")
         return "Breaker reset: auto-approve unblocked."
     if token in ("dca_add", "dca", "addwave"):
         if not arg.isdigit():

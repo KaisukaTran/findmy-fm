@@ -1,13 +1,17 @@
 """Tests for app.data.ws_feed (pure parser) and its app.market integration.
 
-No real network/websocket connection is opened — BinancePriceFeed.run() is never
-invoked here; only the pure parser and the market-side cache/gating logic are exercised.
+No real network/websocket connection is opened — the pure parser and the market-side
+cache/gating logic are exercised, and BinancePriceFeed.run() only against a fake socket.
 """
+
+import asyncio
+import time
 
 import pytest
 
 import app.market as market
 from app.config import settings
+from app.data import ws_feed
 from app.data.ws_feed import parse_mini_ticker
 from app.main import ws_feed_should_start
 
@@ -180,3 +184,82 @@ def test_non_binance_exchange_never_starts_the_feed(monkeypatch):
     monkeypatch.setattr(settings, "live_exchange", "kraken")
 
     assert ws_feed_should_start() is False
+
+
+# ---------------------------------------------------------------------------
+# Per-symbol freshness: one symbol's tick must not vouch for another's old price
+# ---------------------------------------------------------------------------
+
+
+def _age(symbol: str, seconds: float) -> None:
+    market._price_ts[symbol] = time.time() - seconds
+
+
+def test_forced_read_refetches_a_symbol_the_fresh_ws_feed_has_not_ticked(monkeypatch):
+    market.note_ws_prices({"SOL": 100.0})
+    _age("SOL", 86400)
+    market.note_ws_prices({"BTC": 65000.0})  # the socket is alive, SOL is just silent
+    market.register_ws_feed(_FakeFeed(fresh=True))
+    asked = []
+
+    class P:
+        def get_prices(self, symbols, fresh=False):
+            asked.append((sorted(symbols), fresh))
+            return dict.fromkeys(symbols, 50.0)
+
+    monkeypatch.setattr(market, "live_provider", lambda: P())
+
+    assert market.get_current_prices(["BTC", "SOL"], force=True) == {"BTC": 65000.0, "SOL": 50.0}
+    assert asked == [(["SOL"], True)]  # only the stale one, and past the provider's own cache
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_a_partial_fetch_does_not_refresh_the_symbol_it_missed(monkeypatch, force):
+    market.note_ws_prices({"DEAD": 100.0})
+    _age("DEAD", 86400)
+
+    class P:
+        def get_prices(self, symbols, fresh=False):
+            return {s: 50.0 for s in symbols if s != "DEAD"}
+
+    monkeypatch.setattr(market, "live_provider", lambda: P())
+
+    assert market.get_current_prices(["SOL", "DEAD"], force=force) == {"SOL": 50.0}
+    assert market.get_current_prices(["SOL", "DEAD"]) == {"SOL": 50.0}
+
+
+def test_price_age_is_per_symbol_and_cleared_with_the_cache():
+    market.note_ws_prices({"SOL": 100.0, "BTC": 1.0})
+    _age("SOL", 300)
+    assert market.price_age("SOL") == pytest.approx(300, abs=5)
+    assert market.price_age("BTC") == pytest.approx(0, abs=5)
+    assert market.price_age("NEVER") is None
+    market.clear_cache()
+    assert market.price_age("SOL") is None
+
+
+@pytest.mark.parametrize("raw, fresh", [
+    ("not json", False),
+    ('{"error": {"code": 1}}', False),  # valid JSON, no price in it
+    ('[{"s": "BTCUSDT", "c": "65000"}]', True),
+])
+def test_only_a_message_that_carries_prices_counts_as_fresh(monkeypatch, raw, fresh):
+    feed = ws_feed.BinancePriceFeed()
+    seen = []
+
+    class _WS:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def __aiter__(self):
+            yield raw
+            seen.append(feed.is_fresh(10))  # state right after the message was handled
+            feed.stop()
+
+    monkeypatch.setattr(ws_feed.websockets, "connect", lambda url: _WS())
+    asyncio.run(feed.run())
+
+    assert seen == [fresh]

@@ -1,0 +1,64 @@
+{
+ "sessions": 272,
+ "in_study_universe_at_entry": 248,
+ "fwd_3d": {
+  "entered_pct": -0.9,
+  "universe_pct": -0.96,
+  "diff": 0.06,
+  "ci95": [
+   -0.79,
+   0.69
+  ]
+ },
+ "fwd_7d": {
+  "entered_pct": -1.19,
+  "universe_pct": -0.81,
+  "diff": -0.38,
+  "ci95": [
+   -1.64,
+   0.87
+  ]
+ },
+ "fwd_30d": {
+  "entered_pct": -16.68,
+  "universe_pct": -16.98,
+  "diff": 0.3,
+  "ci95": [
+   -1.29,
+   1.65
+  ]
+ },
+ "fwd_to_end": {
+  "entered_pct": -51.07,
+  "universe_pct": -48.62,
+  "diff": -2.45,
+  "ci95": [
+   -5.17,
+   -0.36
+  ]
+ },
+ "placebo_pess": {
+  "real_coins_pct": -49.82,
+  "random_median_pct": -44.64,
+  "random_p5_p95": [
+   -48.79,
+   -39.8
+  ],
+  "share_of_random_books_worse_than_real": 0.035,
+  "open_end_real": 57,
+  "open_end_random_median": 56.0,
+  "min_cash_random": 0.0
+ },
+ "placebo_opt": {
+  "real_coins_pct": -47.85,
+  "random_median_pct": -44.66,
+  "random_p5_p95": [
+   -48.51,
+   -39.93
+  ],
+  "share_of_random_books_worse_than_real": 0.085,
+  "open_end_real": 53,
+  "open_end_random_median": 56.0,
+  "min_cash_random": 0.0
+ }
+}

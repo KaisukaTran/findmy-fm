@@ -38,6 +38,9 @@ _fast_exit_task: asyncio.Task | None = None
 # The hourly equity-snapshot writer (app.equity_history) — display-only history for the Overview
 # timeline. Same lifecycle as the other loops; never takes _work_lock, never touches an order.
 _equity_task: asyncio.Task | None = None
+# The dead price-feed alerter (app.price_watch). Same lifecycle; own session, never takes
+# _work_lock, so its blocking notify call cannot delay the guard that feeds it.
+_price_watch_task: asyncio.Task | None = None
 # Serialize the 30-min cycle and the fast position-guard so only one DB writer runs at a time
 # (prevents a guard exit racing manage_open_sessions on the same session → no double-sell).
 _work_lock = threading.Lock()
@@ -341,6 +344,10 @@ def run_cycle(db: Session) -> dict:
         asset_guard.audit_held_symbols(db)
     except Exception:  # a diagnostic check must never break the cycle
         logger.debug("asset_guard.audit_held_symbols failed", exc_info=True)
+    # A fill whose KSS hook failed leaves a session blind to coins it holds; heal it before
+    # anything below judges that session. BEFORE reconcile, so a further partial fill cannot mark
+    # the wave filled on its own quantity alone and hide the lost one.
+    _replay_lost_fill_hooks(db)
     # Live-only: book fills of resting maker orders the exchange filled since last cycle,
     # BEFORE TP/scan run so sessions/positions reflect reality. No-op on paper.
     reconciled = orders.reconcile_live_orders(db)
@@ -465,6 +472,15 @@ def _guard_reconcile_backlog(db: Session) -> int:
     )
 
 
+def _replay_lost_fill_hooks(db: Session) -> None:
+    """`service.replay_lost_fill_hooks`, contained: the pass it precedes must always run."""
+    try:
+        service.replay_lost_fill_hooks(db)
+    except Exception:
+        db.rollback()
+        logger.exception("fill-hook replay pass failed; continuing")
+
+
 def _reconcile_due() -> bool:
     """Whether the guard's reconcile pass should run on THIS tick, per
     `settings.kss_reconcile_interval_sec` — separate from `kss_exit_check_sec`, which only
@@ -490,6 +506,7 @@ def _guard_once() -> None:
     db = SessionLocal()
     try:
         with _work_lock:  # serialize with the 30-min cycle
+            _replay_lost_fill_hooks(db)
             # C2: reconcile BEFORE the guard's exit checks — without this, `run_position_guard`
             # sizes hard-SL decisions off `total_filled_qty` that can be a full scan_interval_min
             # stale while rungs fill on the venue between run_cycle's own reconcile calls.
@@ -696,6 +713,29 @@ async def _equity_loop() -> None:
         await asyncio.sleep(120)
 
 
+def _price_watch_tick() -> None:
+    """One dead-feed check on what the guard last saw, on its OWN session. Never raises."""
+    from app import price_watch
+
+    db = SessionLocal()
+    try:
+        price_watch.tick(db)
+    except Exception:  # observability only
+        logger.exception("price watch tick failed")
+    finally:
+        db.close()
+
+
+async def _price_watch_loop() -> None:
+    """Every 30s: alert if open positions have gone unpriced (see app.price_watch)."""
+    while True:
+        try:
+            await asyncio.to_thread(_price_watch_tick)
+        except Exception:  # a bad tick must not kill the loop
+            logger.exception("price watch loop tick failed")
+        await asyncio.sleep(30)
+
+
 def start() -> bool:
     """Start the background loop if not already running. Returns True if started.
 
@@ -723,6 +763,9 @@ def start() -> bool:
     global _equity_task
     if not (_equity_task and not _equity_task.done()):
         _equity_task = asyncio.create_task(_equity_loop())
+    global _price_watch_task
+    if not (_price_watch_task and not _price_watch_task.done()):
+        _price_watch_task = asyncio.create_task(_price_watch_loop())
     global _started_at
     # Stamped HERE, not at process/module import: this is what lets /health measure the
     # "never completed a first pass" grace from when the scheduler itself began, so turning
@@ -734,7 +777,7 @@ def start() -> bool:
 
 def stop() -> bool:
     """Stop the background loop. Returns True if a running task was cancelled."""
-    global _task, _guard_task, _fast_exit_task, _equity_task, _started_at
+    global _task, _guard_task, _fast_exit_task, _equity_task, _price_watch_task, _started_at
     settings.scheduler_enabled = False
     cancelled = False
     if _task and not _task.done():
@@ -750,6 +793,9 @@ def stop() -> bool:
     if _equity_task and not _equity_task.done():
         _equity_task.cancel()
     _equity_task = None
+    if _price_watch_task and not _price_watch_task.done():
+        _price_watch_task.cancel()
+    _price_watch_task = None
     _started_at = None
     _release_singleton_lock()  # free the lock so the same process can restart cleanly
     return cancelled

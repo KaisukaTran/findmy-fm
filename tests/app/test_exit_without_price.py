@@ -120,3 +120,71 @@ def test_a_live_take_profit_waits_for_a_price_so_k2_can_be_checked(db, venue):
     assert db.query(PendingOrder).count() == 0, "nothing may be sold at an unknown price"
     assert row.status == models.SESSION_ACTIVE, "still managed: retried once a price is back"
     assert db.query(AuditLog).filter_by(action="tp_deferred").count() == 1
+
+
+# --- the guard sends a waiting exit BEFORE it asks for prices -----------------------------------
+
+
+@pytest.fixture
+def order_log(monkeypatch, venue):
+    """The sequence of price fetches and venue placements in one guard tick."""
+    log: list[str] = []
+    place = execution.place_live_order
+
+    def _place(*a, **k):
+        log.append("sell")
+        return place(*a, **k)
+
+    def _prices(syms, force=False):
+        log.append("prices")
+        return {}
+
+    monkeypatch.setattr(execution, "place_live_order", _place)
+    monkeypatch.setattr("app.market.get_current_prices", _prices)
+    return log
+
+
+def test_a_waiting_exit_goes_out_before_the_price_fetch(db, venue, order_log):
+    """With the feed dead the fetch is up to 20 s of timeouts per symbol, under the work lock."""
+    order = _market(db, f"pyramid:{_session(db).id}:sl")
+
+    service.run_position_guard(db)
+
+    db.refresh(order)
+    assert order.status == EXECUTED
+    assert order_log[0] == "sell"
+
+
+def test_an_early_flush_that_raises_does_not_stop_the_guard(db, venue, monkeypatch):
+    row = _session(db)
+    _market(db, f"pyramid:{row.id}:sl")
+    calls = []
+
+    def _flaky(db_):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("db is locked")
+
+    monkeypatch.setattr(service, "_force_fill_queued_exits", _flaky)
+
+    assert service.run_position_guard(db) == {"checked": 1, "exited": []}
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("case", ["nothing waiting", "resting stop only", "paper"])
+def test_the_early_flush_only_runs_for_a_waiting_live_exit(db, venue, monkeypatch, case):
+    """Paper is excluded because its MARKET fill is BOOKED at the ticker: filled before the forced
+    fetch it would take a price up to a cache-TTL old, and with no feed it cannot fill at all."""
+    ref = f"pyramid:{_session(db).id}"
+    if case == "resting stop only":
+        _market(db, f"{ref}:stop").order_type = "STOP"
+    elif case == "paper":
+        _market(db, f"{ref}:sl")
+        monkeypatch.setattr(execution, "live_enabled", lambda: False)
+    db.commit()
+    calls = []
+    monkeypatch.setattr(service, "_force_fill_queued_exits", lambda db_: calls.append(1))
+
+    service.run_position_guard(db)
+
+    assert len(calls) == 1  # the one at the end, as always

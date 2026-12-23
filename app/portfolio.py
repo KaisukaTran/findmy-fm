@@ -124,6 +124,8 @@ _LOSS_CAUSES = {
     "KSS-Trail": "Trailing KSS: giá rớt quá ngưỡng từ đỉnh sau khi đã có lãi",
     "KSS-TP?": "‘Chốt lời’ KSS nhưng LỖ — avg tổng của coin cao hơn giá TP của session "
                "(nhiều session cùng coin chung một vị thế tổng). Cần xem lại.",
+    "KSS-Deadline": "Hết hạn giữ (deadline): phiên quá số ngày cho phép nên bị đóng theo giá thị trường",
+    "KSS-TrailSL": "Trailing động KSS: giá chạm mức dừng trail_sl đã siết",
     "Khác": "Không rõ nguồn / lệnh thủ công",
 }
 
@@ -137,6 +139,10 @@ def _loss_tag(source_ref: str | None) -> str:
         return "KSS-SL"
     if source_ref.endswith(":trailing"):
         return "KSS-Trail"
+    if source_ref.endswith(":trail_sl"):
+        return "KSS-TrailSL"
+    if source_ref.endswith(":deadline"):
+        return "KSS-Deadline"
     if source_ref.endswith(":tp"):
         return "KSS-TP?"
     return "Khác"
@@ -269,6 +275,10 @@ def summary_view(db: Session) -> dict:
         "cash": cash,
         "cash_pct": cash / eq * 100,
         "total_equity": total_equity,
+        # Held symbols with no price right now: every value above counts them as $0. Dust is left
+        # out (same rule as equity_history.write_live_snapshot): a dead dust coin is not an outage.
+        "unpriced": [p["symbol"] for p in positions
+                     if p["current_price"] <= 0 and p["total_cost"] >= DUST_USD],
     }
 
 
@@ -877,6 +887,7 @@ def performance_view(db: Session, period: str = "all") -> dict:
         "realized_pnl": realized,
         "unrealized_pnl": summary["unrealized_pnl"],
         "total_equity": final_equity,
+        "unpriced": summary["unpriced"],
         "wins": wins,
         "losses": losses,
         "closed": closed,

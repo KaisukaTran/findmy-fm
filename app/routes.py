@@ -47,10 +47,12 @@ from app import (
     orders,
     pnlcal,
     portfolio,
+    price_watch,
     runtime,
     savings,
     scanner,
     scheduler,
+    scoreboard,
     session_map,
     timefmt,
 )
@@ -178,7 +180,7 @@ _PROCESS_STARTED_AT = utcnow()
 # ~100 other sync routes. A network blip leaves dashboard partials blocked in ccxt (20 s timeout
 # each), the pool fills, and /health queued behind them - the external watchdog saw "unreachable"
 # twice and killed an app that was still completing its cycles (7 restarts in 70 min on 16/10).
-# The body below reads only in-memory scheduler state, settings and execution.credentials_ok():
+# The body below reads only in-memory scheduler/price-watch state, settings and credentials_ok():
 # no DB, no network, no lock - so it is safe to run directly on the event loop. KEEP IT THAT WAY:
 # anything blocking added here must go through anyio.to_thread with its own small limiter.
 @api_router.get("/health")
@@ -279,6 +281,7 @@ async def health():
             elif guard_stalled:
                 stall_reason = "guard_stalled"
 
+    feed = price_watch.snapshot()
     return {
         "status": "ok",
         "scheduler_running": scheduler_running,
@@ -294,6 +297,11 @@ async def health():
         "stalled": stall_reason is not None,
         "stall_reason": stall_reason,
         "credentials_ok": execution.credentials_ok(),
+        # Informational ONLY - must never feed `stalled`: the watchdog restarts the app on that,
+        # and a restart cannot fix an exchange outage, only loop through it.
+        "price_feed_ok": feed["price_feed_ok"],
+        "unpriced_positions": feed["unpriced_positions"],
+        "oldest_price_sec": feed["oldest_price_sec"],
     }
 
 
@@ -455,6 +463,12 @@ def get_performance(db: Session = Depends(get_db)):
     return portfolio.performance_view(db)
 
 
+@api_router.get("/api/scoreboard")
+def get_scoreboard(db: Session = Depends(get_db)):
+    """The current book against cash, BTC and its own coins (read-only; null = unknown)."""
+    return scoreboard.build(db)
+
+
 @api_router.get("/api/equity-history")
 def get_equity_history(
     days: str = Query("30", pattern="^(7|30|all)$"), db: Session = Depends(get_db)
@@ -520,6 +534,7 @@ def _automation_state(db: Session) -> dict:
         "ta_external": settings.ta_external_enabled,
         "live_trading": settings.live_trading,
         "live_keys": execution.live_key_present(),
+        **price_watch.snapshot(),
     }
 
 
@@ -1409,6 +1424,23 @@ def partial_summary(request: Request, db: Session = Depends(get_db)):
     )
 
 
+@ui_router.get("/partials/scoreboard", response_class=HTMLResponse)
+def partial_scoreboard(request: Request, db: Session = Depends(get_db)):
+    s = scoreboard.build(db)
+    return templates.TemplateResponse(
+        "partials/scoreboard.html",
+        {"request": request, "s": s,
+         "total_frozen": scoreboard.fmt_duration(s["breaker"]["total_frozen_days"])},
+    )
+
+
+@ui_router.get("/partials/freeze-banner", response_class=HTMLResponse)
+def partial_freeze_banner(request: Request, db: Session = Depends(get_db)):
+    return templates.TemplateResponse(
+        "partials/freeze_banner.html", {"request": request, "b": scoreboard.breaker_view(db)}
+    )
+
+
 @ui_router.get("/partials/capital", response_class=HTMLResponse)
 def partial_capital(request: Request, db: Session = Depends(get_db)):
     """Capital-utilisation panel: the equity split (backup/free/resting/deployed) plus
@@ -1799,7 +1831,9 @@ def partial_performance(request: Request, period: str = "all", db: Session = Dep
     p = portfolio.performance_view(db, period=period)
     # Mark-to-market curve from the hourly snapshots when there are some; the fills-based curve
     # (essentially realized P&L) is the fallback.
-    mtm = equity_history.curve_for_period(db, period, live_equity=p["total_equity"])
+    # A held coin without a price is valued at $0, so today's point is left out then.
+    live = None if equity_history.unpriced_coins(portfolio.positions_view(db)) else p["total_equity"]
+    mtm = equity_history.curve_for_period(db, period, live_equity=live)
     curve, times = mtm if mtm else (p["equity_curve"], p["equity_times"])
     return templates.TemplateResponse(
         "partials/performance.html",
@@ -1808,6 +1842,7 @@ def partial_performance(request: Request, period: str = "all", db: Session = Dep
             "p": p,
             "period": period,
             "mtm": mtm is not None,
+            "max_dd": equity_history.period_max_drawdown(db, period, live_equity=live),
             "open_sessions": equity_history.active_session_count(db),
             "equity_svg": charts.equity_curve_svg(curve, times),
             "winloss_svg": charts.winloss_bars_svg(p["wins"], p["losses"]),

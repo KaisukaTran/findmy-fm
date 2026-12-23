@@ -1,0 +1,129 @@
+real book at the study's last mark (2026-12-23 00:00 UTC): -49.14%
+
+BOOK window: median [5%;95%] return, gap to real, opened, open at end, starved, first/last freeze, seeds <= real
+  b0_study           pess n=60  -30.0 mean  -29.8 [ -36.5; -23.2] gap +19.1 opened 320 open_end 0 starved 54 freeze 2026-10-18/2026-10-29 capped% 0 <=real 0%
+  b0_study           opt  n=60  -29.2 mean  -29.5 [ -34.4; -24.3] gap +19.9 opened 320 open_end 0 starved 54 freeze 2026-10-18/2026-11-02 capped% 0 <=real 0%
+  b1_deadline180     pess n=60  -41.9 mean  -41.0 [ -44.9; -36.4] gap  +7.2 opened 320 open_end 24 starved 47 freeze 2026-10-18/2026-10-29 capped% 0 <=real 0%
+  b1_deadline180     opt  n=60  -40.9 mean  -40.9 [ -44.5; -36.4] gap  +8.2 opened 320 open_end 24 starved 47 freeze 2026-10-18/2026-11-02 capped% 0 <=real 0%
+  b2_settings        pess n=60  -45.0 mean  -44.9 [ -49.1; -40.5] gap  +4.1 opened 255 open_end 37 starved 90 freeze 2026-10-18/2026-10-29 capped% 0 <=real 5%
+  b2_settings        opt  n=60  -44.3 mean  -44.3 [ -49.4; -40.3] gap  +4.8 opened 272 open_end 37 starved 94 freeze 2026-10-18/2026-10-29 capped% 0 <=real 7%
+  b3_cap             pess n=60  -45.0 mean  -44.7 [ -48.7; -40.1] gap  +4.1 opened 254 open_end 35 starved 90 freeze 2026-10-18/2026-10-29 capped% 78 <=real 5%
+  b3_cap             opt  n=60  -43.8 mean  -44.1 [ -49.6; -40.3] gap  +5.3 opened 270 open_end 36 starved 93 freeze 2026-10-18/2026-10-29 capped% 78 <=real 8%
+  b4_scan            pess n=60  -44.6 mean  -44.3 [ -48.1; -38.7] gap  +4.6 opened 244 open_end 36 starved 100 freeze 2026-10-18/2026-10-29 capped% 79 <=real 2%
+  b4_scan            opt  n=60  -43.6 mean  -43.9 [ -48.4; -40.1] gap  +5.6 opened 236 open_end 33 starved 80 freeze 2026-10-18/2026-10-29 capped% 77 <=real 2%
+  b5_pace            pess n=60  -44.3 mean  -44.5 [ -49.7; -39.8] gap  +4.9 opened 231 open_end 37 starved 102 freeze 2026-10-18/2026-10-29 capped% 78 <=real 8%
+  b5_pace            opt  n=60  -45.0 mean  -44.9 [ -49.6; -39.8] gap  +4.1 opened 238 open_end 38 starved 104 freeze 2026-10-18/2026-10-29 capped% 78 <=real 8%
+  b6_anchor          pess n=60  -44.2 mean  -44.2 [ -48.2; -40.5] gap  +4.9 opened 233 open_end 38 starved 96 freeze 2026-10-18/2026-10-29 capped% 78 <=real 3%
+  b6_anchor          opt  n=60  -45.6 mean  -45.1 [ -49.2; -41.2] gap  +3.6 opened 238 open_end 38 starved 93 freeze 2026-10-18/2026-10-29 capped% 77 <=real 7%
+  c_full_deadline60  pess n=60  -46.7 mean  -47.1 [ -55.9; -40.0] gap  +2.5 opened 231 open_end 0 starved 122 freeze 2026-10-18/2026-10-29 capped% 58 <=real 28%
+  c_full_deadline60  opt  n=60  -47.5 mean  -47.5 [ -54.9; -39.6] gap  +1.7 opened 238 open_end 0 starved 126 freeze 2026-10-18/2026-10-29 capped% 58 <=real 35%
+  c_only_settings    pess n=60  -44.2 mean  -43.9 [ -52.8; -31.7] gap  +5.0 opened 255 open_end 0 starved 109 freeze 2026-10-18/2026-10-29 capped% 0 <=real 23%
+  c_only_settings    opt  n=60  -43.5 mean  -43.4 [ -53.0; -35.1] gap  +5.6 opened 272 open_end 0 starved 115 freeze 2026-10-18/2026-10-29 capped% 0 <=real 18%
+  c_only_cap         pess n=60  -28.0 mean  -28.6 [ -37.5; -22.9] gap +21.2 opened 297 open_end 0 starved 42 freeze 2026-10-29/2026-11-05 capped% 51 <=real 0%
+  c_only_cap         opt  n=60  -28.5 mean  -28.0 [ -34.9; -21.6] gap +20.6 opened 303 open_end 0 starved 42 freeze 2026-10-29/2026-11-05 capped% 50 <=real 0%
+  c_only_pace        pess n=60  -45.3 mean  -45.1 [ -53.3; -35.9] gap  +3.8 opened 254 open_end 0 starved 89 freeze 2026-10-18/2026-10-29 capped% 0 <=real 27%
+  c_only_pace        opt  n=60  -46.4 mean  -45.4 [ -52.6; -34.9] gap  +2.7 opened 268 open_end 0 starved 102 freeze 2026-10-18/2026-10-29 capped% 0 <=real 27%
+
+Paired steps (mean change of return, points, seed bootstrap 95%)
+  b0_study           -> b1_deadline180     pess  -11.2 [-11.9; -10.4] | opt  -11.4 [-12.0; -10.8]
+  b1_deadline180     -> b2_settings        pess   -3.9 [-5.1; -2.7] | opt   -3.4 [-4.4; -2.5]
+  b2_settings        -> b3_cap             pess   +0.3 [-0.1; +0.7] | opt   +0.3 [-0.1; +0.6]
+  b3_cap             -> b4_scan            pess   +0.4 [-0.5; +1.2] | opt   +0.2 [-0.7; +1.0]
+  b4_scan            -> b5_pace            pess   -0.2 [-1.2; +0.8] | opt   -1.0 [-2.1; +0.2]
+  b5_pace            -> b6_anchor          pess   +0.3 [-0.3; +0.8] | opt   -0.2 [-0.8; +0.4]
+  b0_study           -> b5_pace            pess  -14.7 [-16.0; -13.3] | opt  -15.4 [-16.6; -14.2]
+  c_full_deadline60  -> b5_pace            pess   +2.6 [+1.7; +3.5] | opt   +2.7 [+1.8; +3.5]
+  b0_study           -> c_only_settings    pess  -14.0 [-16.1; -11.9] | opt  -13.9 [-15.7; -12.1]
+  b0_study           -> c_only_cap         pess   +1.2 [-0.5; +2.9] | opt   +1.5 [+0.1; +2.9]
+  b0_study           -> c_only_pace        pess  -15.3 [-17.1; -13.5] | opt  -15.9 [-17.6; -14.2]
+
+Equity / cost of open sessions / open sessions: real vs median seed (pessimistic | optimistic)
+  2026-09-21 real  7022/  701/ 25  b0-pess  7024/  604/ 15  b0-opt  7024/  604/ 15  b5-pess  7012/  304/  9  b5-opt  7015/  306/ 10
+  2026-09-27 real  7078/  473/ 15  b0-pess  7464/ 3165/ 63  b0-opt  7473/ 2989/ 62  b5-pess  7045/  274/  7  b5-opt  7046/  276/  7
+  2026-09-30 real  7138/ 2946/ 69  b0-pess  7432/ 6108/ 60  b0-opt  7442/ 6176/ 59  b5-pess  7101/ 3159/ 64  b5-opt  7110/ 3060/ 64
+  2026-10-04 real  7282/ 4896/ 80  b0-pess  7614/ 5223/ 40  b0-opt  7631/ 5228/ 40  b5-pess  7294/ 3941/ 59  b5-opt  7296/ 3917/ 60
+  2026-10-07 real  7052/ 6694/ 87  b0-pess  7378/ 6094/ 33  b0-opt  7387/ 6206/ 33  b5-pess  7148/ 6027/ 62  b5-opt  7139/ 6023/ 65
+  2026-10-13 real  6860/ 7568/ 63  b0-pess  7207/ 7822/ 29  b0-opt  7200/ 7851/ 29  b5-pess  6933/ 7527/ 44  b5-opt  6910/ 7529/ 46
+  2026-10-31 real  6155/ 7648/ 52  b0-pess  6495/ 8007/ 24  b0-opt  6554/ 8018/ 25  b5-pess  6160/ 7635/ 38  b5-opt  6083/ 7614/ 39
+  2026-11-19 real  4660/ 7649/ 51  b0-pess  5062/ 8023/ 24  b0-opt  5076/ 8018/ 25  b5-pess  4742/ 7645/ 38  b5-opt  4764/ 7639/ 38
+  2026-11-25 real  4374/ 7649/ 51  b0-pess  4861/ 6924/ 13  b0-opt  4907/ 6879/ 13  b5-pess  4501/ 7646/ 38  b5-opt  4520/ 7639/ 38
+  2026-11-30 real  4318/ 7649/ 51  b0-pess  4917/    0/  0  b0-opt  4970/    0/  0  b5-pess  4555/ 7650/ 37  b5-opt  4561/ 7639/ 38
+  2026-12-06 real  3518/ 7646/ 50  b0-pess  4898/    0/  0  b0-opt  4954/    0/  0  b5-pess  3825/ 7650/ 37  b5-opt  3818/ 7639/ 38
+  2026-12-22 real  3606/ 7646/ 50  b0-pess  4898/    0/  0  b0-opt  4954/    0/  0  b5-pess  3901/ 7616/ 37  b5-opt  3849/ 7560/ 38
+
+OOS window (2026-08-01 -> 2026-12-22): median return
+  new180                   pess  -20.5 dd   37 opened  272 capped%  27 | opt  -23.7 dd   38 opened  325 capped%  27
+  new60                    pess  -14.2 dd   25 opened  281 capped%   6 | opt   -9.9 dd   23 opened  325 capped%   7
+  cov1_180                 pess  -26.0 dd   51 opened  834 capped%  60 | opt  -16.4 dd   53 opened 1058 capped%  65
+  cov1_60                  pess  -12.2 dd   36 opened  834 capped%  38 | opt    0.2 dd   36 opened 1063 capped%  45
+  new180_nobrk             pess  -20.5 dd   37 opened  272 capped%  27 | opt  -23.7 dd   38 opened  325 capped%  27
+  new60_nobrk              pess  -11.3 dd   25 opened  328 capped%   7 | opt   -7.7 dd   24 opened  367 capped%   7
+  cov1_180_nobrk           pess  -26.0 dd   51 opened  834 capped%  60 | opt  -16.4 dd   53 opened 1058 capped%  65
+  cov1_60_nobrk            pess  -21.7 dd   50 opened  978 capped%  53 | opt    0.8 dd   43 opened 1247 capped%  58
+  orig_new180              pess  -24.0 dd   37 opened  258 capped%   0 | opt  -19.9 dd   35 opened  304 capped%   0
+  orig_cov1_180            pess  -31.3 dd   53 opened  796 capped%   0 | opt  -24.3 dd   51 opened  882 capped%   0
+  orig_new60               pess  -14.0 dd   24 opened  258 capped%   0 | opt  -10.8 dd   22 opened  310 capped%   0
+  orig_cov1_60             pess  -16.1 dd   38 opened  796 capped%   0 | opt   -8.9 dd   37 opened  882 capped%   0
+  orig_new180_nobrk        pess  -24.0 dd   37 opened  258 capped%   0 | opt  -19.9 dd   35 opened  304 capped%   0
+  orig_cov1_180_nobrk      pess  -31.3 dd   53 opened  796 capped%   0 | opt  -24.3 dd   51 opened  882 capped%   0
+  orig_new60_nobrk         pess  -13.8 dd   28 opened  308 capped%   0 | opt   -7.5 dd   23 opened  356 capped%   0
+  orig_cov1_60_nobrk       pess  -27.9 dd   51 opened  936 capped%   0 | opt  -11.0 dd   44 opened 1030 capped%   0
+  new180_rungs             pess  -18.3 dd   36 opened  279 capped%  25 | opt  -19.9 dd   36 opened  309 capped%  26
+  new60_rungs              pess   -9.1 dd   21 opened  284 capped%   5 | opt   -8.4 dd   20 opened  314 capped%   5
+  cov1_180_rungs           pess  -30.3 dd   52 opened  762 capped%  59 | opt  -20.2 dd   52 opened 1069 capped%  68
+  cov1_60_rungs            pess  -14.8 dd   36 opened  763 capped%  35 | opt   -0.9 dd   37 opened 1069 capped%  45
+  new180_d40               pess  -20.5 dd   37 opened  274 capped%  26 | opt  -23.6 dd   38 opened  324 capped%  26
+  new60_d40                pess  -14.1 dd   25 opened  292 capped%   6 | opt   -9.3 dd   21 opened  324 capped%   7
+  cov1_180_d40             pess  -25.1 dd   52 opened  848 capped%  62 | opt  -26.5 dd   51 opened  874 capped%  65
+  cov1_60_d40              pess   -9.3 dd   36 opened  848 capped%  41 | opt   -8.5 dd   36 opened  878 capped%  45
+  new180_rungs_d40         pess  -18.7 dd   36 opened  279 capped%  26 | opt  -21.1 dd   37 opened  316 capped%  27
+  new60_rungs_d40          pess  -11.0 dd   21 opened  283 capped%   6 | opt   -8.8 dd   21 opened  320 capped%   5
+  cov1_180_rungs_d40       pess  -30.0 dd   53 opened  798 capped%  62 | opt  -28.6 dd   50 opened  868 capped%  64
+  cov1_60_rungs_d40        pess  -15.8 dd   37 opened  798 capped%  37 | opt  -13.8 dd   36 opened  868 capped%  39
+  new180_rungs_nobrk       pess  -18.3 dd   36 opened  279 capped%  25 | opt  -19.9 dd   36 opened  309 capped%  26
+  new60_rungs_nobrk        pess   -5.0 dd   22 opened  334 capped%   5 | opt   -4.4 dd   22 opened  372 capped%   5
+  cov1_180_rungs_nobrk     pess  -30.3 dd   52 opened  762 capped%  59 | opt  -20.2 dd   52 opened 1069 capped%  68
+  cov1_60_rungs_nobrk      pess  -25.3 dd   49 opened  926 capped%  47 | opt    0.6 dd   44 opened 1244 capped%  56
+  new180_d40_nobrk         pess  -20.5 dd   37 opened  274 capped%  26 | opt  -23.6 dd   38 opened  324 capped%  26
+  new60_d40_nobrk          pess  -10.1 dd   25 opened  330 capped%   6 | opt   -7.0 dd   23 opened  371 capped%   7
+  cov1_180_d40_nobrk       pess  -25.1 dd   52 opened  848 capped%  62 | opt  -26.5 dd   51 opened  874 capped%  65
+  cov1_60_d40_nobrk        pess  -24.2 dd   50 opened  968 capped%  54 | opt  -10.8 dd   42 opened 1005 capped%  59
+  new180_rungs_d40_nobrk   pess  -18.7 dd   36 opened  279 capped%  26 | opt  -21.1 dd   37 opened  316 capped%  27
+  new60_rungs_d40_nobrk    pess   -8.8 dd   25 opened  334 capped%   6 | opt   -4.9 dd   22 opened  364 capped%   5
+  cov1_180_rungs_d40_nobrk pess  -30.0 dd   53 opened  798 capped%  62 | opt  -28.6 dd   50 opened  868 capped%  64
+  cov1_60_rungs_d40_nobrk  pess  -27.6 dd   50 opened  930 capped%  50 | opt  -16.1 dd   43 opened 1020 capped%  51
+
+OOS pairs, A - B (points of return, 20 paired seeds, bootstrap 95%; share of seeds > 0)
+  deadline 60 - 180 at coverage 30
+    original, no breaker                                 pess  +10.4 [+7.1; +14.0] 95% | opt  +11.4 [+9.1; +14.1] 100%
+    original + breaker                                   pess   +9.8 [+7.1; +12.7] 95% | opt   +8.9 [+6.4; +11.6] 95%
+    calibrated, rung rules, 40/day + breaker             pess   +8.7 [+5.6; +11.4] 90% | opt  +12.3 [+9.1; +15.7] 100%
+    calibrated, rung rules, 40/day no breaker            pess   +9.1 [+5.6; +12.4] 80% | opt  +15.1 [+11.9; +18.5] 100%
+    calibrated, 40/day + breaker                         pess   +8.9 [+5.9; +11.8] 90% | opt  +10.7 [+7.5; +13.8] 90%
+    calibrated, 40/day no breaker                        pess  +10.2 [+7.2; +13.1] 95% | opt  +12.5 [+9.1; +15.7] 90%
+    calibrated, rung rules, 20/hour + breaker            pess   +9.8 [+6.3; +13.1] 90% | opt  +11.8 [+9.3; +14.5] 100%
+    calibrated, rung rules, 20/hour no breaker           pess  +11.6 [+8.0; +14.9] 90% | opt  +15.3 [+12.4; +18.3] 100%
+    calibrated, 20/hour + breaker                        pess   +8.8 [+6.0; +11.5] 90% | opt  +10.0 [+7.0; +12.9] 90%
+    calibrated, 20/hour no breaker                       pess  +10.0 [+7.1; +12.8] 95% | opt  +11.5 [+8.2; +14.4] 90%
+  coverage 30 - 1 at deadline 60
+    original, no breaker                                 pess  +13.9 [+9.5; +18.5] 90% | opt   +3.3 [-1.2; +7.7] 65%
+    original + breaker                                   pess   -0.1 [-4.2; +4.3] 55% | opt   -1.7 [-6.8; +3.1] 50%
+    calibrated, rung rules, 40/day + breaker             pess   +7.1 [+3.3; +11.2] 85% | opt   +3.0 [-2.1; +8.1] 65%
+    calibrated, rung rules, 40/day no breaker            pess  +18.5 [+13.7; +23.4] 95% | opt   +8.1 [+3.2; +13.0] 75%
+    calibrated, 40/day + breaker                         pess   -4.5 [-9.7; +0.6] 30% | opt   +2.0 [-5.0; +8.8] 50%
+    calibrated, 40/day no breaker                        pess  +11.3 [+6.8; +15.8] 85% | opt   +4.4 [-3.0; +11.2] 75%
+    calibrated, rung rules, 20/hour + breaker            pess   +7.8 [+2.9; +12.7] 70% | opt   -7.1 [-11.8; -2.5] 30%
+    calibrated, rung rules, 20/hour no breaker           pess  +19.5 [+14.4; +25.0] 100% | opt   -3.6 [-9.1; +1.6] 45%
+    calibrated, 20/hour + breaker                        pess   -2.3 [-6.2; +1.5] 30% | opt   -9.9 [-17.4; -2.3] 30%
+    calibrated, 20/hour no breaker                       pess  +10.2 [+5.7; +14.6] 80% | opt   -8.5 [-15.8; -1.2] 25%
+  coverage 30 - 1 at deadline 180
+    original, no breaker                                 pess   +6.3 [+2.7; +10.2] 80% | opt   +5.1 [+1.4; +8.7] 75%
+    original + breaker                                   pess   +6.3 [+2.7; +10.2] 80% | opt   +5.1 [+1.4; +8.7] 75%
+    calibrated, rung rules, 40/day + breaker             pess  +12.5 [+8.2; +17.2] 95% | opt   +6.1 [+0.3; +11.8] 65%
+    calibrated, rung rules, 40/day no breaker            pess  +12.5 [+8.2; +17.2] 95% | opt   +6.1 [+0.3; +11.8] 65%
+    calibrated, 40/day + breaker                         pess   +3.9 [-0.5; +8.7] 65% | opt   +5.8 [+0.7; +11.4] 75%
+    calibrated, 40/day no breaker                        pess   +3.9 [-0.5; +8.7] 65% | opt   +5.8 [+0.7; +11.4] 75%
+    calibrated, rung rules, 20/hour + breaker            pess  +12.5 [+9.1; +16.1] 95% | opt   -1.9 [-6.3; +2.4] 50%
+    calibrated, rung rules, 20/hour no breaker           pess  +12.5 [+9.1; +16.1] 95% | opt   -1.9 [-6.3; +2.4] 50%
+    calibrated, 20/hour + breaker                        pess   +3.8 [+0.3; +7.5] 60% | opt   -4.8 [-10.5; +0.7] 45%
+    calibrated, 20/hour no breaker                       pess   +3.8 [+0.3; +7.5] 60% | opt   -4.7 [-10.5; +0.7] 45%

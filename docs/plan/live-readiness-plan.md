@@ -321,6 +321,8 @@ cap simply report that they could not prove that leg rather than dumping into th
   quantities are not what they look like. **The fix already exists on the paper branch
   (`e546b20`, reads the real LOT_SIZE and calls `load_markets` first) and simply has not been
   promoted to `live` yet** — fold it into the next paper→live merge.
+  _(2026-12-23: stale — the fix has since reached `live`, see `app/data/providers.py`
+  `CcxtProvider.get_exchange_info`.)_
 - **Both harnesses built their schema with `Base.metadata.create_all` instead of the app's own
   `init_db()`**, so the OPUS tables were missing and the KSS fill hook died inside its
   try/except every time — silently, and it is the hook that chains the next wave. Fixed here;

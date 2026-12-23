@@ -46,3 +46,20 @@ def test_audit_view_enriched(db):
     _row(db, "scanner", "session_open", "kss:1", symbol="BTC", mode="auto")
     rows = auditview.audit_view(db, limit=10)
     assert rows and {"message", "category", "severity", "icon", "symbol"} <= set(rows[0])
+
+
+def test_a_breaker_freeze_shows_its_real_reason(db, monkeypatch):
+    """Through circuit.evaluate itself: it nests the reasons one level down, under ``detail``."""
+    from app import circuit, notify
+    from app.models import AuditLog
+
+    monkeypatch.setattr(circuit, "metrics", lambda db: {
+        "drawdown_pct": 99.0, "daily_loss_pct": 0.0, "consecutive_losses": 0})
+    monkeypatch.setattr(notify, "event", lambda *a, **k: True)
+    circuit.evaluate(db)
+
+    msg = auditview.render(db.query(AuditLog).filter_by(actor="circuit", action="freeze").one())["message"]
+    assert "drawdown 99.0%" in msg and "ngưỡng rủi ro" not in msg
+    # a row that holds nothing usable still renders
+    assert "ngưỡng rủi ro" in auditview.render(_row(db, "circuit", "freeze"))["message"]
+    assert "ngưỡng rủi ro" in auditview.render(_row(db, "circuit", "freeze", detail="x"))["message"]

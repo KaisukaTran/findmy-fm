@@ -243,6 +243,14 @@ class CcxtProvider:
         self._tickers_cache_ts = now
         return tickers
 
+    def known_ticker_age(self, symbol: str) -> float | None:
+        """Seconds since the shared ticker map last priced ``symbol``; None if the current map does
+        not. Reads what other callers fetched: no network, no lock."""
+        tickers, ts = self._tickers_cache, self._tickers_cache_ts
+        if not tickers or (tickers.get(self.pair(symbol)) or {}).get("last") is None:
+            return None
+        return max(0.0, time.monotonic() - ts)
+
     def get_prices(self, symbols: list[str], fresh: bool = False) -> dict[str, float]:
         """Batch-fetch prices from the shared ticker cache (Fix C, one call/TTL window when
         the exchange supports it); fall back to per-symbol ``fetch_ticker`` when that fetch
@@ -371,6 +379,14 @@ class CcxtProvider:
                     logger.warning("%s load_markets failed: %s", self.exchange_id, exc)
                     self._markets_ts = now - _MARKETS_TTL_SEC + _MARKETS_RETRY_SEC
                 markets = getattr(self._ex, "markets", None)
+        return self._halted_in(markets)
+
+    def known_non_trading_bases(self) -> set[str]:
+        """``non_trading_bases`` from the market list already in memory: never loads it, never
+        takes the lock, so an observer cannot make a price fetch wait. Empty until it is loaded."""
+        return self._halted_in(getattr(self._ex, "markets", None))
+
+    def _halted_in(self, markets: dict | None) -> set[str]:
         suffix = f"/{self.quote}"
         return {pair[: -len(suffix)] for pair, m in (markets or {}).items()
                 if pair.endswith(suffix) and isinstance(m, dict) and m.get("active") is False}

@@ -1,0 +1,75 @@
+{# Honest scoreboard (app/scoreboard.py, docs/scoreboard.md). None always renders as a dash: an
+   unknown number must never look like 0. NAV vs benchmarks first, win-rate last. #}
+{% macro usd(v) %}{% if v is none %}—{% else %}{{ '-' if v < 0 else '' }}${{ v | abs | money }}{% endif %}{% endmacro %}
+{% macro pct(v) %}{% if v is none %}—{% else %}{{ "%+.2f"|format(v) }}%{% endif %}{% endmacro %}
+{% macro sign(v) %}{% if v is none %}muted{% elif v < 0 %}neg{% elif v > 0 %}pos{% endif %}{% endmacro %}
+{% set nav, bench, dd, op, brk, q, wr = s.nav, s.benchmarks, s.drawdown, s.open_sessions, s.breaker, s.data_quality, s.win_rate %}
+
+<p class="muted fs-12 mb-6">
+  {% if s.book.start %}
+  Sổ hiện tại bắt đầu {{ s.book.start | localdt }} · {{ "%.1f"|format(s.book.age_days) }} ngày{% if s.book.source != 'marker' %} (tính từ lệnh khớp đầu tiên, chưa có mốc book/start){% endif %}
+  {% else %}
+  Sổ mới: chưa có lệnh nào và chưa có mốc bắt đầu.
+  {% endif %}
+</p>
+
+{% if q.notes %}
+<ul class="score-notes fs-12">{% for n in q.notes %}<li>{{ n }}</li>{% endfor %}</ul>
+{% endif %}
+
+<div class="cards">
+  <div class="card"><div class="label" title="Toàn bộ tài khoản theo giá thị trường. % = lãi/lỗ từ đầu sổ chia cho vốn đã góp; tiền nạp thêm không tính là lãi.">NAV từ đầu sổ</div>
+    <div class="value {{ sign(nav.return_pct) }}">{{ usd(nav.value) }} <span class="fs-12">({{ pct(nav.return_pct) }})</span></div>
+    <div class="sub muted">vốn góp {{ usd(nav.contributed) }}</div></div>
+  <div class="card"><div class="label" title="Không làm gì cả: 0%. Lãi/lỗ của bot chính là chênh lệch so với tiền mặt.">So với giữ tiền mặt</div>
+    <div class="value {{ sign(bench.cash.vs_pct) }}">{{ pct(bench.cash.vs_pct) }}</div>
+    <div class="sub muted">tiền mặt 0%</div></div>
+  <div class="card"><div class="label" title="Cùng số tiền, cùng ngày, mua BTC rồi giữ. Chênh lệch tính bằng điểm phần trăm.">So với giữ BTC</div>
+    <div class="value {{ sign(bench.btc.vs_pct) }}">{{ pct(bench.btc.vs_pct) }}</div>
+    <div class="sub muted">giữ BTC {{ pct(bench.btc.return_pct) }}</div></div>
+  <div class="card"><div class="label" title="Mỗi phiên đã mở mua cùng một số tiền ở giá vào của phiên đó rồi giữ tới nay. Tính trên tiền bỏ vào coin, còn NAV tính cả tiền nhàn rỗi, nên chỉ để tham khảo.">Giữ chính các coin đã mua</div>
+    <div class="value {{ sign(bench.coin_hold.return_pct) }}">{{ pct(bench.coin_hold.return_pct) }}</div>
+    <div class="sub muted">{{ bench.coin_hold.sessions }} phiên đã mở</div></div>
+  <div class="card"><div class="label" title="Mức sụt sâu nhất từ đỉnh, theo giá thị trường từng giờ, kể cả lỗ chưa chốt. Vốn ban đầu là điểm đầu tiên.">Sụt giảm tối đa</div>
+    <div class="value {{ 'neg' if dd.max_pct else '' }}">{% if dd.max_pct is none %}—{% else %}{{ "%.1f"|format(dd.max_pct) }}%{% endif %}</div>
+    <div class="sub muted">hiện tại {% if dd.current_pct is none %}—{% else %}{{ "%.1f"|format(dd.current_pct) }}%{% endif %}</div></div>
+  <div class="card"><div class="label" title="Tổng thời gian breaker đóng băng kể từ đầu sổ.">Breaker</div>
+    <div class="value {{ 'neg' if brk.frozen else '' }}">{{ ('Đóng băng ' ~ brk.duration_text) if brk.frozen else 'Bình thường' }}</div>
+    <div class="sub muted">tổng {{ total_frozen }} từ đầu sổ</div></div>
+</div>
+
+<div class="scroll mt-12"><table class="tbl">
+  <tbody>
+    <tr><td>Lãi/lỗ đã chốt</td><td class="{{ sign(nav.realized) }}">{{ usd(nav.realized) }}</td>
+      <td class="muted">Chưa chốt <span class="{{ sign(nav.unrealized) }}">{{ usd(nav.unrealized) }}</span></td></tr>
+    <tr><td title="Tổng phí mọi lệnh khớp từ đầu sổ. Đã nằm trong lãi/lỗ, không trừ thêm lần nữa.">Phí đã trả</td><td>{{ usd(nav.fees) }}</td>
+      <td class="muted">đã trừ trong lãi/lỗ</td></tr>
+    {% for a in op.aged %}
+    <tr><td>Phiên mở quá {{ a.days }} ngày</td><td>{{ a.count }}</td>
+      <td class="muted">kẹt {{ usd(a.capital) }} · chưa chốt <span class="{{ sign(a.unrealized) }}">{{ usd(a.unrealized) }}</span></td></tr>
+    {% endfor %}
+    <tr><td>Phiên đóng do hết hạn</td><td>{{ s.deadline_exits.count }}</td>
+      <td class="muted">đã chốt <span class="{{ sign(s.deadline_exits.realized) }}">{{ usd(s.deadline_exits.realized) }}</span></td></tr>
+    <tr><td title="Vốn nằm trong coin, cộng theo thời gian, chia cho equity cộng theo thời gian.">Vốn được dùng trung bình</td>
+      <td>{% if s.capital.avg_utilisation_pct is none %}—{% else %}{{ "%.1f"|format(s.capital.avg_utilisation_pct) }}%{% endif %}</td>
+      <td class="muted">{% if s.capital.dollar_days is none %}—{% else %}{{ s.capital.dollar_days | money_kmb }} đô-la × ngày{% endif %}</td></tr>
+    <tr><td title="Mỗi giờ phải có một bản chụp equity. Thiếu nhiều thì mức sụt giảm có thể bị tính thiếu.">Dữ liệu theo giờ bị thiếu</td>
+      <td>{{ q.missing_hours }}/{{ q.expected_hours }}</td><td class="muted">{{ q.fill_model.text }}</td></tr>
+    <tr><td title="Chỉ đếm lệnh BÁN đã khớp. Phiên đang lỗ mà chưa bán không nằm trong số này.">Win-rate (chỉ đếm lệnh bán)</td>
+      <td>{% if wr.pct is none %}—{% else %}{{ "%.0f"|format(wr.pct) }}% <span class="muted">({{ wr.wins }}/{{ wr.wins + wr.losses }})</span>{% endif %}</td>
+      <td class="muted">còn mở {{ op.count }} phiên · chưa chốt <span class="{{ sign(op.unrealized) }}">{{ usd(op.unrealized) }}</span></td></tr>
+  </tbody>
+</table></div>
+
+<p class="muted fs-12 mt-6">
+  {{ 'Cài đặt lúc bắt đầu sổ' if s.book.config_is == 'book_start' else 'Cài đặt hiện tại (không rõ lúc bắt đầu sổ)' }}{% if s.book.config_change_count %} — đã đổi {{ s.book.config_change_count }} lần {{ 'từ đó' if s.book.config_is == 'book_start' else 'từ đầu sổ' }}{% endif %}:
+  TP {{ s.book.config.scan_tp_pct }}% · bước {{ s.book.config.scan_distance_pct }}% · {{ s.book.config.scan_max_waves }} sóng · SL {{ s.book.config.sl_pct }}% · hạn {{ s.book.config.deadline_days }} ngày · tối đa {{ s.book.config.max_concurrent_sessions }} phiên{% if s.book.git_sha %} · git {{ s.book.git_sha[:7] }}{% endif %}
+  {% set logged = s.book.config_timeline | map(attribute='key') | list %}
+  {% set untimed = s.book.config_changes | rejectattr('key', 'in', logged) | list %}
+  {% if untimed %}<br />⚠️ Khác lúc bắt đầu sổ, không rõ lúc đổi: {% for c in untimed %}{{ c.key }} {{ c.from }} → {{ c.to }}{{ '' if loop.last else '; ' }}{% endfor %}{% endif %}
+</p>
+{% if s.book.config_timeline %}
+<details class="muted fs-12"><summary>⚙️ Các lần đổi cài đặt từ đầu sổ ({{ s.book.config_change_count }})</summary>
+  <ul class="score-notes">{% for c in s.book.config_timeline | reverse %}<li>{{ c.at | localdt }} · {{ c.key }} {% if c.redacted %}(giá trị ẩn){% else %}{{ c.from }} → {{ c.to }}{% endif %} <span class="muted">({{ c.by }})</span></li>{% endfor %}</ul>
+</details>
+{% endif %}

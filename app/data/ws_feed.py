@@ -84,7 +84,7 @@ class BinancePriceFeed:
         self._last_msg_ts = 0.0
 
     def is_fresh(self, max_age: float) -> bool:
-        """True if connected and a message has arrived within ``max_age`` seconds."""
+        """True if connected and a message carrying prices has arrived within ``max_age`` seconds."""
         return self._connected and (time.time() - self._last_msg_ts) < max_age
 
     async def run(self) -> None:
@@ -105,13 +105,15 @@ class BinancePriceFeed:
                             break
                         backoff = 1.0
                         self._connected = True
-                        self._last_msg_ts = time.time()
                         try:
                             prices = parse_mini_ticker(json.loads(raw), self.quote)
                         except Exception as exc:  # malformed payload — skip, stay connected
                             logger.warning("ws_feed: parse error: %s", exc)
                             continue
-                        if prices and self.on_prices is not None:
+                        if not prices:
+                            continue  # an error/ack frame is not proof that prices are flowing
+                        self._last_msg_ts = time.time()
+                        if self.on_prices is not None:
                             self.on_prices(prices)
             except asyncio.CancelledError:
                 self._connected = False

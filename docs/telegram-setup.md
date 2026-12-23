@@ -55,7 +55,8 @@ TELEGRAM_DIGEST_HOURS=0                 # hours between periodic digest pushes (
 
 | Command | Effect |
 |---------|--------|
-| `/summary` | Equity, cash, market value, realized/unrealized P&L. |
+| `/summary` | Equity, cash, market value, realized/unrealized P&L, plus one scoreboard line. |
+| `/score` | Scoreboard: NAV vs cash / BTC since the book started, drawdown, stuck sessions, breaker ([scoreboard.md](scoreboard.md)). |
 | `/status` | Automation status + breaker metrics (drawdown / daily-loss / consecutive-loss). |
 | `/pending` | Orders waiting for approval. |
 | `/positions` | Open positions. |
@@ -72,10 +73,36 @@ TELEGRAM_DIGEST_HOURS=0                 # hours between periodic digest pushes (
 - **Trades** — an alert on each fill, gated by `TELEGRAM_NOTIFY_TRADES`.
 - **Risk events** — alerts on stop-loss / trailing exits and breaker freeze,
   gated by `TELEGRAM_NOTIFY_RISK`.
-- **Digest** — a periodic summary (equity + today's P&L + open counts) every
+- **Digest** — a periodic summary (equity + today's P&L + open counts + one scoreboard line) every
   `TELEGRAM_DIGEST_HOURS` hours (`0` = off).
 
 Each push has its own kill switch so you can silence the noisy ones.
+
+## Operator alerts: price feed
+
+Every exit rule needs a price. When a held position has none, its stop-loss and take-profit are not
+being checked, and the bot says so (`app/price_watch.py`, gated by `TELEGRAM_NOTIFY_RISK`):
+
+- **Lost price** (`📡 MẤT GIÁ …`): a coin of an active KSS session after three position-guard passes
+  without a price; any other held position (orphan, OPUS) once its last known price is older than
+  two scan cycles plus 5 minutes. The message names the two groups apart. Positions under $0.01 are
+  ignored.
+- **Halted pair** (`⛔ … NGỪNG giao dịch`): the exchange stopped trading it, so its price is frozen.
+- **Back** (`✅ Đã có giá trở lại`): one message when all of them are priced again.
+
+A running outage is repeated every hour. A message that could not be delivered is tried again about
+every 30 seconds.
+
+`GET /health` carries the same state. All three are `null` while the guard has not run recently:
+
+| Field | Meaning |
+|---|---|
+| `price_feed_ok` | `false` when at least one held position has no price. |
+| `unpriced_positions` | How many. |
+| `oldest_price_sec` | Age in seconds of the oldest last-known price among the held positions. |
+
+They never set `stalled`: the watchdog restarts the app on that, and a restart cannot bring an
+exchange back.
 
 ## Security
 

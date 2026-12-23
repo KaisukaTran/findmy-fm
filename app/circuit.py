@@ -356,9 +356,19 @@ def evaluate(db: Session) -> dict:
     }
 
 
-def reset(db: Session) -> dict:
+def freeze(db: Session, reason: str, by: str) -> None:
+    """Manual freeze, with the audit row an automatic one leaves (the scoreboard adds up frozen
+    time from freeze / rearm / reset). Pressed again while frozen it only re-stamps the runtime
+    state, under another action name: a second ``freeze`` would read as one that never ended."""
+    action = "freeze_again" if runtime.is_frozen(db) else "freeze"
+    runtime.freeze(db, reason)
+    audit.log(db, "circuit", action, detail={"reasons": [reason], "by": by})
+    db.commit()
+
+
+def reset(db: Session, by: str = "dashboard") -> dict:
     """Manual unfreeze — bypasses cooldown. Returns full runtime state."""
     runtime.unfreeze(db)
-    audit.log(db, "circuit", "reset")
+    audit.log(db, "circuit", "reset", by=by)
     db.commit()
     return runtime.state(db)

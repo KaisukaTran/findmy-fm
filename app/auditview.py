@@ -133,15 +133,23 @@ def render(row: AuditLog) -> dict:
         cat, sev, icon = OPUS, "warn", "⚠️"
         msg = f"OPUS lỗi khi quyết định ({act})"
     # --- circuit breaker ---
-    elif a == "circuit" and act == "freeze":
+    elif a == "circuit" and act in ("freeze", "freeze_again"):
         cat, sev, icon = RISK, "danger", "🚨"
-        msg = f"Circuit-breaker ĐÓNG BĂNG auto: {', '.join(d.get('reasons', [])) or 'ngưỡng rủi ro'}"
+        # app.circuit nests the payload: {"detail": {"reasons": [...], <metrics>}}.
+        inner = d["detail"] if isinstance(d.get("detail"), dict) else d
+        msg = f"Circuit-breaker ĐÓNG BĂNG auto: {', '.join(inner.get('reasons') or []) or 'ngưỡng rủi ro'}"
+        if inner.get("by"):
+            msg = f"Circuit-breaker được ĐÓNG BĂNG thủ công ({inner['by']})"
     elif a == "circuit" and act == "rearm":
         cat, sev, icon = RISK, "good", "🔓"
         msg = "Circuit-breaker tự gỡ băng (hết cooldown)"
     elif a == "circuit" and act == "reset":
         cat, sev, icon = RISK, "good", "🔓"
-        msg = "Circuit-breaker được gỡ băng thủ công"
+        msg = "Circuit-breaker được gỡ băng thủ công" + (f" ({d['by']})" if d.get("by") else "")
+    elif act == "setting_changed":
+        cat, sev, icon = SYSTEM, "info", "⚙️"
+        change = " (giá trị ẩn)" if d.get("redacted") else f": {d.get('old')} → {d.get('new')}"
+        msg = f"Đổi cài đặt {row.entity or '?'}{change} ({a})"
     # --- system / noise ---
     elif act in ("skipped_cooldown", "skipped_concentration", "skipped_opus_owned", "skipped_cap",
                  "skipped_entry_timing", "skipped_rel_strength", "skipped_mae_quartile"):

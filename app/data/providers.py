@@ -243,6 +243,14 @@ class CcxtProvider:
         self._tickers_cache_ts = now
         return tickers
 
+    def known_ticker_age(self, symbol: str) -> float | None:
+        """Seconds since the shared ticker map last priced ``symbol``; None if the current map does
+        not. Reads what other callers fetched: no network, no lock."""
+        tickers, ts = self._tickers_cache, self._tickers_cache_ts
+        if not tickers or (tickers.get(self.pair(symbol)) or {}).get("last") is None:
+            return None
+        return max(0.0, time.monotonic() - ts)
+
     def get_prices(self, symbols: list[str], fresh: bool = False) -> dict[str, float]:
         """Batch-fetch prices from the shared ticker cache (Fix C, one call/TTL window when
         the exchange supports it); fall back to per-symbol ``fetch_ticker`` when that fetch

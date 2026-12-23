@@ -615,14 +615,14 @@ def _handle_control(db, token: str, arg: str) -> str:
         state = "ON (scheduler đã chạy)" if on else "OFF (scheduler đã dừng)"
         return f"Full-Auto: {state}."
     if token == "freeze":
-        from app import runtime
+        from app import circuit
 
-        runtime.freeze(db, "telegram")
+        circuit.freeze(db, "telegram", by="telegram")
         return "Breaker frozen (auto-approve blocked; manual approval still works)."
     if token == "reset":
         from app import circuit
 
-        circuit.reset(db)
+        circuit.reset(db, by="telegram")
         return "Breaker reset: auto-approve unblocked."
     if token in ("dca_add", "dca", "addwave"):
         if not arg.isdigit():

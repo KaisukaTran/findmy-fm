@@ -69,6 +69,18 @@ def price_age(symbol: str) -> float | None:
     return None if ts is None else max(0.0, time.time() - ts)
 
 
+def known_price_age(symbol: str) -> float | None:
+    """Like ``price_age``, but also counts the provider's shared all-pairs ticker map, which most
+    fetches fill for every coin at once. Memory only, no lock. Never raises."""
+    ages = [price_age(symbol)]
+    try:
+        ages.append(live_provider().known_ticker_age(symbol))
+    except Exception as exc:
+        logger.debug("known ticker age unavailable: %s", exc)
+    known = [a for a in ages if a is not None]
+    return min(known) if known else None
+
+
 def cached_prices(symbols: list[str]) -> dict[str, float]:
     """Return ONLY prices already warm in the TTL cache for ``symbols`` — NEVER touches the
     network, not even on a miss. A symbol with no cached price is simply absent from the

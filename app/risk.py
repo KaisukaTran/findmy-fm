@@ -97,9 +97,14 @@ def capital_anchor(db: Session) -> float:
     - Live, ``use_exchange_balance`` off (default): ``settings.account_equity`` plus cumulative
       deposits minus cumulative real withdrawals (the constant never accounted for money that
       actually moved on or off the exchange).
-    - Live, ``use_exchange_balance`` on: the REAL exchange quote-currency balance (free+used)
-      via ccxt ``fetch_balance()`` — already nets out both deposits and withdrawals, so neither
-      is added/subtracted again here. (This branch has its own separate, pre-existing
+    - Live, ``use_exchange_balance`` on: derived from the REAL exchange quote-currency balance
+      (free+used) via ccxt ``fetch_balance()`` — already nets out both deposits and withdrawals,
+      so neither is added/subtracted again here. That balance is the cash LEFT, while every
+      caller derives cash as ``anchor + realized − invested`` (portfolio.equity, orders._free_cash,
+      kss ``_idle_deployable``): returned as-is, money spent on open positions was subtracted
+      twice ($10k with $6k deployed read as $4k equity and −$2k free cash). So the anchor is
+      ``balance + invested − realized``, which makes that cash come out at exactly the balance.
+      The ANCHOR is what is cached, so a fill inside the TTL still moves cash. (This branch has its own separate, pre-existing
       double-count risk against the ledger tables if an operator ALSO tops up manually recorded
       deposits while relying on the exchange balance directly — out of scope for this feature;
       left exactly as it already behaved.)
@@ -125,10 +130,15 @@ def capital_anchor(db: Session) -> float:
 
         quote = live_provider().quote
         balance = fetch_account_balance(quote)
-        _anchor_cache["value"] = balance
+        invested = float(
+            db.query(func.coalesce(func.sum(Position.total_cost), 0.0)).scalar() or 0.0)
+        realized = float(
+            db.query(func.coalesce(func.sum(Fill.realized_pnl), 0.0)).scalar() or 0.0)
+        anchor = balance + invested - realized
+        _anchor_cache["value"] = anchor
         _anchor_cache["ts"] = now
         _anchor_fetch_warned = False
-        return balance
+        return anchor
     except Exception as exc:
         if not _anchor_fetch_warned:
             logger.warning("capital_anchor: fetch_balance failed, falling back to account_equity: %s", exc)

@@ -32,6 +32,7 @@ from app.models import (
     WAVE_FILLED,
     WAVE_SENT,
     AuditLog,
+    Fill,
     KssSession,
     KssWave,
     PendingOrder,
@@ -1079,9 +1080,23 @@ def handle_fill_event(
     # Mark the filled wave row.
     wave_row = _wave_row(db, session_id, wave_num)
     if wave_row:
+        # A venue order fills in pieces and each call brings only the new one, so the wave's figure
+        # is the sum of its booked fills. Overwriting left the rung recorded at its LAST piece,
+        # under `kss_partial_rung_min_pct`, and cost the session that rung's take-profit step.
+        # Read from the Fill rows (committed before this hook) rather than added to the previous
+        # value: calling this twice for one fill can then never inflate the rung.
+        wave_qty, wave_price = filled_qty, filled_price
+        pieces = db.query(Fill.quantity, Fill.price).filter(
+            Fill.source_ref == source_ref, Fill.side == "BUY")
+        if wave_row.pending_order_id is not None:
+            pieces = pieces.filter(Fill.pending_order_id == wave_row.pending_order_id)
+        booked = pieces.all()
+        if len(booked) > 1:
+            wave_qty = sum(q for q, _ in booked)
+            wave_price = sum(q * p for q, p in booked) / wave_qty
         wave_row.status = WAVE_FILLED
-        wave_row.filled_qty = filled_qty
-        wave_row.filled_price = filled_price
+        wave_row.filled_qty = wave_qty
+        wave_row.filled_price = wave_price
         wave_row.filled_at = utcnow()
 
     if row.strategy_mode == "pyramid_up":
@@ -1110,6 +1125,63 @@ def handle_fill_event(
 
     db.commit()
     return result
+
+
+def replay_lost_fill_hooks(db: Session) -> list[int]:
+    """Give an ACTIVE session the wave fills its hook never received. Returns the order ids healed.
+
+    A Fill is committed BEFORE `handle_fill_event` runs, so a hook that raised (or a process that
+    died between the two) left the coins in the book and a session that still says it holds
+    nothing: no take-profit, no stop, no deadline SELL (all of them skip quantity 0), and the
+    orphan sweep refuses the whole symbol because it cannot subtract against such a session. Those
+    coins were never sold.
+
+    The pre-fill state is the idempotency key: the hook's first act is to mark the wave FILLED, in
+    the same transaction as the session totals, so a wave still `sent` whose order has fills has
+    had NONE of them applied, and one replayed here can never match again. The order's execution
+    slot is held meanwhile, so a hook that is merely still running on another thread is left alone.
+    """
+    waves = (
+        db.query(KssWave.id, KssWave.session_id, KssWave.wave_num, KssWave.pending_order_id)
+        .join(KssSession, KssSession.id == KssWave.session_id)
+        .filter(KssSession.status == SESSION_ACTIVE, KssWave.status == WAVE_SENT)
+        .order_by(KssWave.session_id, KssWave.wave_num)
+        .all()
+    )
+    healed: list[int] = []
+    for wave_id, session_id, wave_num, order_id in waves:
+        ref = f"pyramid:{session_id}:wave:{wave_num}"
+        fills = db.query(Fill).filter(Fill.source_ref == ref, Fill.side == "BUY",
+                                      Fill.pending_order_id.isnot(None))
+        if order_id is None:  # a legacy wave row that never recorded its order
+            last = fills.order_by(Fill.id.desc()).first()
+            order_id = last.pending_order_id if last is not None else None
+        fills = fills.filter(Fill.pending_order_id == order_id)
+        if order_id is None or fills.first() is None:
+            continue  # simply not filled yet — the ordinary case
+        try:
+            with orders._execution_slot(order_id):
+                row, wave = db.get(KssSession, session_id), db.get(KssWave, wave_id)
+                db.refresh(row)
+                db.refresh(wave)
+                if row.status != SESSION_ACTIVE or wave.status != WAVE_SENT:
+                    continue  # the hook finished while we were looking
+                booked = fills.all()
+                qty = sum(f.quantity for f in booked)
+                if qty <= 0:
+                    continue
+                price = sum(f.quantity * f.price for f in booked) / qty
+                logger.error("replaying lost fill hook: %s, order %s, %s @ %s",
+                             ref, order_id, qty, price)
+                handle_fill_event(db, ref, qty, price)
+                audit.log(db, "kss", "fill_hook_replayed", entity=f"kss:{session_id}",
+                          symbol=row.symbol, wave=wave_num, order_id=order_id, qty=qty, price=price)
+                db.commit()
+                healed.append(order_id)
+        except Exception:  # one sick session must not keep the others stranded
+            db.rollback()
+            logger.exception("fill-hook replay failed for %s (order %s)", ref, order_id)
+    return healed
 
 
 def _audit_insufficient_fund(db: Session, row: KssSession, result: dict) -> None:
@@ -2184,8 +2256,11 @@ def _exit_in_flight(db: Session, session_id: int) -> bool:
         )
         .all()
     )
-    # The resting take-profit is maintained continuously and is not "an exit in flight".
-    return any(str(r[0] or "").rsplit(":", 1)[-1] != "tp" for r in rows)
+    # The resting take-profit and the resting live stop (`_maintain_live_stop`) are maintained
+    # continuously and are not "an exit in flight": counting the stop kept the deadline sweep and
+    # the hard-SL net off every session that had one. Whatever exit those queue goes out as MARKET,
+    # and `orders._retire_sibling_exits` takes both off the venue before it is sent.
+    return any(str(r[0] or "").rsplit(":", 1)[-1] not in {"tp", "stop"} for r in rows)
 
 
 def _session_eval_failed(db: Session, session_id: int, symbol: str, where: str,
@@ -2388,7 +2463,7 @@ def _trail_after_tp(db: Session, row: KssSession, price: float) -> bool:
     Live note: under the resting model, arming retires the venue's resting LIMIT take-profit the
     same way ``sync_resting_tp``'s stale-row sweep does (REJECTED + reason, ``exchange_order_id``
     left in place so ``sync_resting_orders`` cancels it on the venue next pass — see
-    ``orders._retire_sibling_tp`` for the sibling pattern). The eventual exit is still a MARKET
+    ``orders._retire_sibling_exits`` for the sibling pattern). The eventual exit is still a MARKET
     sell queued by the guard loop like every other risk exit — that fallback is unchanged — but
     every ratchet also calls ``_maintain_live_stop`` (task 1.10) to keep a venue-side
     STOP_LOSS_LIMIT resting at the current stop, so the venue itself executes the breach in
@@ -2443,6 +2518,14 @@ def _trail_after_tp(db: Session, row: KssSession, price: float) -> bool:
     row.peak_price = peak
     row.trail_sl_price = stop
     if price <= stop:
+        if not _tp_clears_cost(db, row.symbol, price):
+            # K-2: price gapped (or the app was down) straight through the floor to below the true
+            # cost + fees. This channel exists to LOCK a profit; there is none left to lock, so
+            # defer like every other take-profit. Deferring by DISARMING, not by holding on: an
+            # armed session is skipped by the hard-SL net and the slow cycle's exits alike, and a
+            # deferred take-profit must never suppress a risk exit. The session is an ordinary one
+            # again from this very tick, and arms anew if price makes it back to the target.
+            return _disarm_trail_below_cost(db, row, price, stop)
         _queue_dynamic_exit(db, row, "tp", price)
         audit.log(db, "scheduler", "tp_trail_exit", entity=f"kss:{row.id}", symbol=row.symbol,
                   price=round(price, 8), stop=round(stop, 8),
@@ -2450,11 +2533,32 @@ def _trail_after_tp(db: Session, row: KssSession, price: float) -> bool:
         return True
     # Not exiting this tick — only now is it worth keeping the venue-side stop in step with the
     # ratchet. Maintaining it BEFORE the exit check would place (or cancel-and-replace) a stop on
-    # the very tick the market sell is queued, and `_retire_sibling_tp` would immediately cancel
+    # the very tick the market sell is queued, and `_retire_sibling_exits` would immediately cancel
     # it again: a cancel does NOT refund Binance's unfilled-order count, so that is pure budget
     # burned on an order that never had a chance to work.
     _maintain_live_stop(db, row, price)
     return True
+
+
+def _disarm_trail_below_cost(db: Session, row: KssSession, price: float, stop: float) -> bool:
+    """Drop an armed take-profit-then-trail whose exit would break K-2 (see ``_trail_after_tp``).
+    Returns that function's answer: False, the caller's other exits (the hard SL first) own this
+    tick — or True when taking the venue-side stop down revealed it had filled after all."""
+    resting = _live_stop_row(db, row.id)  # live + knob only; its limit was gapped through
+    if resting is not None and resting.exchange_order_id and orders._cancel_resting(db, resting):
+        if resting.status == models.PENDING:
+            resting.status = models.REJECTED
+            resting.reviewer = "live-stop"
+            resting.reject_reason = "resting-stop: trail disarmed below cost"
+            resting.decided_at = utcnow()
+        if row.status != SESSION_ACTIVE or row.total_filled_qty <= 0:
+            return True
+    audit.log(db, "scheduler", "tp_deferred", entity=f"kss:{row.id}", symbol=row.symbol,
+              price=round(price, 8), stop=round(stop, 8), floor=round(row.tp_trail_floor, 8),
+              via="tp_trail_disarmed")
+    row.tp_trail_floor = 0.0
+    row.trail_sl_price = 0.0
+    return False
 
 
 def _resting_tp_rows(db: Session) -> list[PendingOrder]:
@@ -2813,6 +2917,12 @@ def _force_fill_queued_exits(db: Session) -> None:
         # check_tp) — the discriminator must be order_type, not the ref shape alone, or this
         # skip swallows that MARKET exit too (it never rests, so nothing else force-fills it —
         # a session ends TP_TRIGGERED holding inventory with no exit anywhere).
+        # A STOP row is the venue-side protective stop (`_maintain_live_stop`), resting below the
+        # market on purpose: approving it cancels it and re-sends it as a limit BELOW the market,
+        # i.e. destroys the stop or sells the position in a healthy market. It is never "queued":
+        # the session's MARKET exit is what cancels it when it is time to go.
+        if o.order_type == "STOP":
+            continue
         if resting and o.order_type == "LIMIT" and ref.startswith("pyramid:") and ref.endswith(":tp"):
             continue
         try:

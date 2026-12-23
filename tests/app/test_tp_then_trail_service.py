@@ -384,7 +384,7 @@ def test_the_slow_cycle_never_exits_an_armed_session_off_its_own_peak(db, monkey
 
 def test_no_venue_stop_is_placed_on_the_tick_that_exits(db, monkeypatch):
     """A cancel does not refund Binance's unfilled-order count, so placing a venue stop on the
-    very tick the market exit is queued (where `_retire_sibling_tp` cancels it moments later)
+    very tick the market exit is queued (where `_retire_sibling_exits` cancels it moments later)
     burns budget on an order that never had a chance to work."""
     row = _session(db)
     monkeypatch.setattr(settings, "kss_trail_after_tp_pct", 3.0)

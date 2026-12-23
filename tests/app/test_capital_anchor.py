@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import pytest
 
-from app import risk
+from app import orders, portfolio, risk
 from app.config import settings
-from app.models import AuditLog, Withdrawal
+from app.kss import service
+from app.models import AuditLog, Fill, Position, Withdrawal
 
 
 @pytest.fixture(autouse=True)
@@ -105,3 +106,27 @@ def test_no_secret_ever_logged(db, monkeypatch, caplog):
     for record in caplog.records:
         assert "live_api_key" not in record.getMessage()
         assert "live_api_secret" not in record.getMessage()
+
+
+def test_exchange_balance_is_the_cash_left_not_the_capital_base(db, monkeypatch):
+    """$10k start, +$500 realized, $6k now in open positions -> the venue holds $4,500 USDT.
+    Every reader subtracts the invested cost itself, so returning the raw balance took it off
+    twice: equity 4,500, free cash -1,000."""
+    settings.live_trading = True
+    settings.use_exchange_balance = True
+    monkeypatch.setattr("app.execution.fetch_account_balance", lambda quote: 4_500.0)
+    monkeypatch.setattr(portfolio, "get_current_prices", lambda syms, **k: dict.fromkeys(syms, 100.0))
+    db.add(Position(symbol="SOL", quantity=60.0, avg_entry_price=100.0, total_cost=6_000.0))
+    db.add(Fill(symbol="ETH", side="SELL", quantity=1.0, price=1.0, fee=0.0, slippage=0.0,
+                realized_pnl=500.0))
+    db.commit()
+
+    assert orders._free_cash(db) == pytest.approx(4_500.0)
+    assert service._idle_deployable(db) == pytest.approx(4_500.0)
+    assert portfolio.equity(db) == pytest.approx(10_500.0)
+    assert risk.capital_anchor(db) == pytest.approx(10_000.0)
+
+    # A fill booked inside the cache's TTL still comes out of cash.
+    db.add(Position(symbol="BTC", quantity=1.0, avg_entry_price=1_000.0, total_cost=1_000.0))
+    db.commit()
+    assert orders._free_cash(db) == pytest.approx(3_500.0)

@@ -28,8 +28,8 @@ that depends on NAV is a dash and the coin is named.
 | Missing hours | Finished hours without an equity snapshot. Many missing hours can hide a deeper drawdown. |
 | Win-rate | Counts sells only. A losing session that has not sold is not in it, so the open sessions and their unrealized P&L are shown beside it. |
 
-Known gap: Telegram `/freeze` writes no audit row. Its time counts while it is active, but not after
-it is reset.
+A manual freeze (Telegram `/freeze`) writes the same rows with who did it. One made before this was
+added has no row: its time counts while it is active, but not after it is reset.
 
 Not included: an equal-weight basket bought on day one. It needs coin candles that are not cached,
 and the panel does not fetch market history on a page load.

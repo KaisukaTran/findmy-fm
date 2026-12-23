@@ -58,7 +58,8 @@ def breaker_view(db: Session, now: datetime | None = None) -> dict:
     """Frozen now? why, since when, and the total time frozen since the current book started.
 
     Past freezes come from the audit rows ``circuit`` freeze/rearm/reset. The runtime state decides
-    whether it is frozen NOW and covers a manual Telegram ``/freeze``, which writes no audit row.
+    whether it is frozen NOW and covers a freeze with no row (a Telegram ``/freeze`` made before
+    those were audited).
     A logged freeze whose end was never logged (state cleared outside the app) is counted in
     ``unknown_freezes`` instead of being given an invented length."""
     now = now or utcnow()

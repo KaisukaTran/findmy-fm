@@ -8,7 +8,7 @@ Luật quyết định viết và commit trước khi chạy: [preregistration.m
 - **Tiêu chí khai tử đã đăng ký KHÔNG đạt theo câu chữ**: sổ lỗ ít hơn rổ altcoin cùng rủi ro. Nhưng rổ đó mất 97%, và sổ cũ mất 82% cũng "qua".
 - **Nên đổi hạn phiên từ 180 về 60 ngày** (bằng chứng VỪA): CAGR +19 điểm [+14; +24], sụt tối đa bớt 16 điểm (bi quan). 90 ngày không giúp.
 - Đó là "bớt tệ", không phải "có lãi": hạn 60 cả kỳ −2% / +33%, và lỗ ở cả 2025 lẫn 2026.
-- **Mô phỏng lạc quan hơn sổ thật 17–20 điểm trong ba tháng.** Chỉ dùng nó để so sánh cấu hình, đừng tin mức lợi nhuận.
+- ~~Mô phỏng lạc quan hơn sổ thật 17–20 điểm trong ba tháng.~~ **Đính chính 2026-12-24:** khoảng hở đó do mục Q3 chạy sai lịch sử cài đặt của sổ cũ, không do engine; sau khi hiệu chuẩn còn khoảng 4–5 điểm mỗi quý. Xem [calibration-2026-12-24](../calibration-2026-12-24/report.md). Vẫn chỉ nên dùng mô phỏng để so sánh cấu hình.
 - **D3 là bảo hiểm, không phải lợi thế**, và không hơn hạn 30 ngày. Không cần viết code cho nó.
 - **Cầu dao 15% có thể tự khoá vĩnh viễn**: trong mô phỏng nó giữ sổ đứng ngoài 65–86% thời gian. Cần định trước cách gỡ.
 - **Chưa đưa tiền thật và chưa tăng vốn** dựa trên dữ liệu này.
@@ -102,7 +102,7 @@ Mọi khoản lãi nằm ở 2024. Từ 2025 tới nay chỉ hạn 30 ở năm 2
    quan không còn ý nghĩa. (Rổ này thêm sau khi đã thấy OOS và một phần 2024, trước khi chạy cả kỳ.)
 2. **Tiêu chí không phân biệt nổi cấu hình tốt với tệ**: sổ cũ mất 82% cũng đạt. Muốn hưởng alpha đó phải bán khống altcoin; sổ này chỉ mua.
 3. **Trong OOS alpha biến mất**: new180 −12,5 [−70; +75] / −2,3 [−58; +79]. Cửa sổ quá ngắn để kết luận chiều nào.
-4. **Sai số mô hình đủ lớn để nuốt nó**: +39%/năm là khoảng 10 điểm mỗi quý, còn mô phỏng lạc quan hơn sổ thật 17–20 điểm trong một quý.
+4. **Sai số mô hình đủ lớn để nuốt nó**: +39%/năm là khoảng 10 điểm mỗi quý, còn mô phỏng lệch so với sổ thật (đo lúc viết: 17–20 điểm trong một quý; sau hiệu chuẩn 2026-12-24: khoảng 4–5 điểm, xem đính chính ở phần Tóm tắt).
 
 Không cấu hình nào có alpha so với BTC loại 0 theo hướng dương. Mức alpha nhỏ nhất phát hiện được (2,8 × SE) khoảng 32%/năm, nên "không thấy"
 không có nghĩa là "chắc chắn không có".
@@ -155,8 +155,8 @@ toàn tiền mặt nằm dưới đỉnh hơn 13%, không mở phiên mới nên
 
 ## 4. Khuyến nghị
 
-1. **Hạn phiên của sổ mới: 180 → 60.** Mức VỪA, thuần tương đối. Chọn 60 thay vì 30 vì hai mức chưa phân định, đảo dấu ở 2024, và 60 đã chạy
-   thật ở sổ cũ. Ưu tiên giảm sụt vốn thì 30 là lựa chọn hợp lý. Không dùng 90.
+1. **Hạn phiên của sổ mới: 180 → 60.** Mức VỪA, thuần tương đối. Chọn 60 thay vì 30 vì hai mức chưa phân định, đảo dấu ở 2024, và 60 là mức
+   sổ cũ được cài lúc đầu (đính chính 2026-12-24: chưa phiên nào của sổ cũ thực sự hết hạn ở 60 ngày, vì hạn đã được nới lên 180 hôm 01-11). Ưu tiên giảm sụt vốn thì 30 là lựa chọn hợp lý. Không dùng 90.
 2. **Quyết định trước cách gỡ cầu dao** (ai, khi nào, đỉnh có đặt lại không). Nếu không, sổ mới sẽ đứng im sau cú sụt 15% đầu tiên.
 3. **Không đưa tiền thật và không tăng vốn** dựa trên nghiên cứu này. Mốc cần vượt là tiền mặt và BTC, không phải rổ altcoin.
 4. Không viết code cho D3.

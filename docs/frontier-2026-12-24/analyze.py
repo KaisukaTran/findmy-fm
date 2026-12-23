@@ -216,7 +216,58 @@ def final() -> None:
                                     "median_day_if_frozen": float(np.median(fz[fz <= 56])) if (fz <= 56).any() else None,
                                     "by_start_pct_and_median_day": per}
         print("first freeze", out["C"]["first_freeze"])
+    out["later"] = later(mk, held, wk, arr)
     (HERE / "summary.json").write_text(json.dumps(out, indent=1, default=float))
+
+
+def later(mk, held, wk, arr) -> dict:
+    """ADDED AFTER the holdout was seen; no decision rule uses it."""
+    out = {}
+    print("\n== ADDED LATER: deadline 60 - 180 without a breaker / with it")
+    for w in (SEL, HOLD):
+        for p in ("A1", "A0"):
+            for b in fr.BOUNDS:
+                q = out[f"{w[:4]}|60-180|{p}|{b}"] = paired(w, fr.name(30, 60, p), fr.name(30, 180, p), b)
+                print(w[:4], p, b, "ret", oa.fmt(q["ret"]), "| DD", oa.fmt(q["dd"]))
+    print("== ADDED LATER: exposure. Basket return on the same coin weight; book minus that, %/yr, time CI")
+    for w, span in ((SEL, fr.SEL), (HOLD, fr.HOLD)):
+        e = mk.ew(mk.day(span[0]), mk.day(span[1]))
+        for c in held:
+            for b in fr.BOUNDS:
+                d = daily(w, c, b)
+                wt = np.concatenate([np.zeros((len(d), 1)), d[:, :-1, 1] / d[:, :-1, 0]], axis=1).mean(0)
+                q = out[f"{w[:4]}|expo|{c}|{b}"] = {"ret_per_100_expo": float(np.median(col(w, c, b, "ret")) / wt.mean()),
+                                                     "vs_basket_same_weight": oa.time_ci(book_ret(w, c, b) - wt * e)}
+                print(w[:4], f"{c:14s}{b:5s} median ret / mean weight {q['ret_per_100_expo']:.0f}  vs basket {oa.fmt(q['vs_basket_same_weight'])}")
+    print("== ADDED LATER: part C, book vs market over the same days (median of 40 runs per start)")
+    for n in (28, 56):
+        x, xb, y, sd = [], [], [], []
+        for w in wk:
+            lo = mk.day(w[:10])
+            x.append(100 * (np.prod(1 + mk.ew(lo, lo + n - 1)) - 1))
+            xb.append(100 * (np.prod(1 + mk.btc_ret(lo, lo + n - 1)) - 1))
+            r = 100 * (arr[w][:, n - 1, 0] / fr.oos.CAPITAL - 1)
+            y.append(float(np.median(r)))
+            sd.append(float(r.std()))
+            print(n, w[:10], f"basket {x[-1]:.1f} BTC {xb[-1]:.1f} book {y[-1]:.1f} [{np.percentile(r, 5):.1f}; {np.percentile(r, 95):.1f}]")
+        k = np.polyfit(x, y, 1)
+        res = np.array(y) - np.polyval(k, x)
+        out[f"C{n}"] = {"slope": k[0], "intercept": k[1], "resid_sd": float(res.std(ddof=2)), "corr": float(np.corrcoef(x, y)[0, 1]),
+                        "corr_btc": float(np.corrcoef(xb, y)[0, 1]), "within_start_sd": float(np.mean(sd))}
+        kb = np.polyfit(xb, y, 1)
+        out[f"C{n}"] |= {"btc_slope": kb[0], "btc_intercept": kb[1],
+                         "btc_resid_sd": float((np.array(y) - np.polyval(kb, xb)).std(ddof=2))}
+        print(n, {a: round(float(v), 2) for a, v in out[f"C{n}"].items()})
+    print("max sessions open at any day end:", int(max(a[:, :, 3].max() for a in arr.values())),
+          "| 95th pct of the 56-day max:", float(np.percentile(np.concatenate([a[:, :, 3].max(1) for a in arr.values()]), 95)))
+    print("open sessions day 7: ", np.percentile(np.concatenate([a[:, 6, 3] for a in arr.values()]), [5, 50, 95]))
+    z = {n: np.concatenate([a[:, n - 1] for a in arr.values()]) for n in (28, 56)}
+    for n, a in z.items():
+        r = 100 * (a[:, 0] / fr.oos.CAPITAL - 1)
+        full = a[:, 1] / a[:, 0] > 0.9
+        print(n, "share with <10% cash", round(float(full.mean()), 2), "their median ret", round(float(np.median(r[full])), 1),
+              "| corr(ret, deployed)", round(float(np.corrcoef(r, a[:, 2])[0, 1]), 2))
+    return out
 
 
 if __name__ == "__main__":

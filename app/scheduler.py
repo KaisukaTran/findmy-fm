@@ -341,6 +341,10 @@ def run_cycle(db: Session) -> dict:
         asset_guard.audit_held_symbols(db)
     except Exception:  # a diagnostic check must never break the cycle
         logger.debug("asset_guard.audit_held_symbols failed", exc_info=True)
+    # A fill whose KSS hook failed leaves a session blind to coins it holds; heal it before
+    # anything below judges that session. BEFORE reconcile, so a further partial fill cannot mark
+    # the wave filled on its own quantity alone and hide the lost one.
+    _replay_lost_fill_hooks(db)
     # Live-only: book fills of resting maker orders the exchange filled since last cycle,
     # BEFORE TP/scan run so sessions/positions reflect reality. No-op on paper.
     reconciled = orders.reconcile_live_orders(db)
@@ -465,6 +469,15 @@ def _guard_reconcile_backlog(db: Session) -> int:
     )
 
 
+def _replay_lost_fill_hooks(db: Session) -> None:
+    """`service.replay_lost_fill_hooks`, contained: the pass it precedes must always run."""
+    try:
+        service.replay_lost_fill_hooks(db)
+    except Exception:
+        db.rollback()
+        logger.exception("fill-hook replay pass failed; continuing")
+
+
 def _reconcile_due() -> bool:
     """Whether the guard's reconcile pass should run on THIS tick, per
     `settings.kss_reconcile_interval_sec` — separate from `kss_exit_check_sec`, which only
@@ -490,6 +503,7 @@ def _guard_once() -> None:
     db = SessionLocal()
     try:
         with _work_lock:  # serialize with the 30-min cycle
+            _replay_lost_fill_hooks(db)
             # C2: reconcile BEFORE the guard's exit checks — without this, `run_position_guard`
             # sizes hard-SL decisions off `total_filled_qty` that can be a full scan_interval_min
             # stale while rungs fill on the venue between run_cycle's own reconcile calls.

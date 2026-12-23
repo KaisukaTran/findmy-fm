@@ -1067,14 +1067,7 @@ def _approve_in_slot(
     db.commit()
     db.refresh(fill)
 
-    # Notify KSS strategy of the fill (lazy import to avoid a circular dependency).
-    if order.source == "kss" and order.source_ref:
-        try:
-            from app.kss.service import handle_fill_event
-
-            handle_fill_event(db, order.source_ref, fill.quantity, fill.price)
-        except Exception as exc:  # a strategy hook must never corrupt the fill
-            logger.exception("KSS fill hook failed for %s: %s", order.source_ref, exc)
+    _fire_fill_hook(db, order, fill.quantity, fill.price)
 
     # Best-effort Telegram trade/risk alert — must never break or delay the fill.
     try:
@@ -1085,6 +1078,36 @@ def _approve_in_slot(
         logger.debug("fill_alert failed for fill %s", fill.id)
 
     return fill
+
+
+def _fire_fill_hook(db: Session, order: PendingOrder, qty: float, price: float) -> None:
+    """Tell the KSS strategy about a fill that is ALREADY COMMITTED. Never raises: a strategy
+    hook must never corrupt the fill.
+
+    A failure is rolled back first — the hook mutates the wave and the session before its own
+    commit, and the caller's next commit used to persist whichever half of that had been done.
+    Discarded whole, the wave stays `sent`, which is exactly what `service.replay_lost_fill_hooks`
+    looks for on the next guard tick / cycle.
+    """
+    if order.source != "kss" or not order.source_ref:
+        return
+    order_id, symbol, ref = order.id, order.symbol, order.source_ref
+    try:
+        from app.kss.service import handle_fill_event
+
+        handle_fill_event(db, ref, qty, price)
+    except Exception as exc:
+        db.rollback()
+        logger.exception(
+            "KSS FILL HOOK FAILED for order %s (%s): the fill of %s @ %s is booked but its session "
+            "does not know about it yet", order_id, ref, qty, price)
+        try:
+            audit.log(db, "orders", "fill_hook_failed", entity=f"order:{order_id}", symbol=symbol,
+                      source_ref=ref, qty=qty, price=price, error=type(exc).__name__)
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.exception("could not record fill_hook_failed for order %s", order_id)
 
 
 # --- execution dispatch (paper by default; live only when explicitly on) ---
@@ -1534,14 +1557,11 @@ def _book_delta(db: Session, order: PendingOrder, res: dict) -> bool:
             "LIVE reconciled fill order %s: %s %s %s @ %s (status=%s)",
             order.id, order.side, delta, order.symbol, avg, status,
         )
-        # Advance the KSS ladder on the booked quantity (same hook approve_order fires).
-        if order.source == "kss" and order.source_ref:
-            try:
-                from app.kss.service import handle_fill_event
-
-                handle_fill_event(db, order.source_ref, delta, avg)
-            except Exception as exc:  # a strategy hook must never corrupt the fill
-                logger.exception("KSS fill hook failed for %s: %s", order.source_ref, exc)
+        # Advance the KSS ladder on the booked quantity (same hook approve_order fires). The fill
+        # is committed first: a failing hook is rolled back, and that must not take a fill the
+        # venue really made with it (`_cancel_resting` drops the link right after this returns).
+        db.commit()
+        _fire_fill_hook(db, order, delta, avg)
         try:
             from app import notify
 

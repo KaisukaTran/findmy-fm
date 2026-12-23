@@ -32,6 +32,7 @@ from app.models import (
     WAVE_FILLED,
     WAVE_SENT,
     AuditLog,
+    Fill,
     KssSession,
     KssWave,
     PendingOrder,
@@ -1110,6 +1111,63 @@ def handle_fill_event(
 
     db.commit()
     return result
+
+
+def replay_lost_fill_hooks(db: Session) -> list[int]:
+    """Give an ACTIVE session the wave fills its hook never received. Returns the order ids healed.
+
+    A Fill is committed BEFORE `handle_fill_event` runs, so a hook that raised (or a process that
+    died between the two) left the coins in the book and a session that still says it holds
+    nothing: no take-profit, no stop, no deadline SELL (all of them skip quantity 0), and the
+    orphan sweep refuses the whole symbol because it cannot subtract against such a session. Those
+    coins were never sold.
+
+    The pre-fill state is the idempotency key: the hook's first act is to mark the wave FILLED, in
+    the same transaction as the session totals, so a wave still `sent` whose order has fills has
+    had NONE of them applied, and one replayed here can never match again. The order's execution
+    slot is held meanwhile, so a hook that is merely still running on another thread is left alone.
+    """
+    waves = (
+        db.query(KssWave.id, KssWave.session_id, KssWave.wave_num, KssWave.pending_order_id)
+        .join(KssSession, KssSession.id == KssWave.session_id)
+        .filter(KssSession.status == SESSION_ACTIVE, KssWave.status == WAVE_SENT)
+        .order_by(KssWave.session_id, KssWave.wave_num)
+        .all()
+    )
+    healed: list[int] = []
+    for wave_id, session_id, wave_num, order_id in waves:
+        ref = f"pyramid:{session_id}:wave:{wave_num}"
+        fills = db.query(Fill).filter(Fill.source_ref == ref, Fill.side == "BUY",
+                                      Fill.pending_order_id.isnot(None))
+        if order_id is None:  # a legacy wave row that never recorded its order
+            last = fills.order_by(Fill.id.desc()).first()
+            order_id = last.pending_order_id if last is not None else None
+        fills = fills.filter(Fill.pending_order_id == order_id)
+        if order_id is None or fills.first() is None:
+            continue  # simply not filled yet — the ordinary case
+        try:
+            with orders._execution_slot(order_id):
+                row, wave = db.get(KssSession, session_id), db.get(KssWave, wave_id)
+                db.refresh(row)
+                db.refresh(wave)
+                if row.status != SESSION_ACTIVE or wave.status != WAVE_SENT:
+                    continue  # the hook finished while we were looking
+                booked = fills.all()
+                qty = sum(f.quantity for f in booked)
+                if qty <= 0:
+                    continue
+                price = sum(f.quantity * f.price for f in booked) / qty
+                logger.error("replaying lost fill hook: %s, order %s, %s @ %s",
+                             ref, order_id, qty, price)
+                handle_fill_event(db, ref, qty, price)
+                audit.log(db, "kss", "fill_hook_replayed", entity=f"kss:{session_id}",
+                          symbol=row.symbol, wave=wave_num, order_id=order_id, qty=qty, price=price)
+                db.commit()
+                healed.append(order_id)
+        except Exception:  # one sick session must not keep the others stranded
+            db.rollback()
+            logger.exception("fill-hook replay failed for %s (order %s)", ref, order_id)
+    return healed
 
 
 def _audit_insufficient_fund(db: Session, row: KssSession, result: dict) -> None:

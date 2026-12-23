@@ -51,6 +51,7 @@ from app import (
     savings,
     scanner,
     scheduler,
+    scoreboard,
     session_map,
     timefmt,
 )
@@ -453,6 +454,12 @@ def get_audit(limit: int = 100, db: Session = Depends(get_db)):
 @api_router.get("/api/performance")
 def get_performance(db: Session = Depends(get_db)):
     return portfolio.performance_view(db)
+
+
+@api_router.get("/api/scoreboard")
+def get_scoreboard(db: Session = Depends(get_db)):
+    """The current book against cash, BTC and its own coins (read-only; null = unknown)."""
+    return scoreboard.build(db)
 
 
 @api_router.get("/api/equity-history")
@@ -1406,6 +1413,23 @@ def dashboard(request: Request):
 def partial_summary(request: Request, db: Session = Depends(get_db)):
     return templates.TemplateResponse(
         "partials/summary.html", {"request": request, "s": portfolio.summary_view(db)}
+    )
+
+
+@ui_router.get("/partials/scoreboard", response_class=HTMLResponse)
+def partial_scoreboard(request: Request, db: Session = Depends(get_db)):
+    s = scoreboard.build(db)
+    return templates.TemplateResponse(
+        "partials/scoreboard.html",
+        {"request": request, "s": s,
+         "total_frozen": scoreboard.fmt_duration(s["breaker"]["total_frozen_days"])},
+    )
+
+
+@ui_router.get("/partials/freeze-banner", response_class=HTMLResponse)
+def partial_freeze_banner(request: Request, db: Session = Depends(get_db)):
+    return templates.TemplateResponse(
+        "partials/freeze_banner.html", {"request": request, "b": scoreboard.breaker_view(db)}
     )
 
 

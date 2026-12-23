@@ -22,7 +22,8 @@
     <div class="card"><div class="label muted" title="Kỳ vọng mỗi lệnh = lãi/lỗ trung bình trên mỗi lệnh đã chốt. Dương = hệ thống có lời.">Expectancy/lệnh</div>
       <div class="value {{ 'pos' if p.expectancy >= 0 else 'neg' }}">${{ p.expectancy | money }}</div></div>
     <div class="card"><div class="label muted" title="Profit factor = tổng lãi / tổng lỗ. > 1 là có lời; ≥ 1.5 là tốt.">Profit factor</div>
-      <div class="value {{ 'pos' if p.profit_factor >= 1 else 'neg' }}">{{ "%.2f"|format(p.profit_factor) }}</div></div>
+      {% if p.losses %}<div class="value {{ 'pos' if p.profit_factor >= 1 else 'neg' }}">{{ "%.2f"|format(p.profit_factor) }}</div>
+      {% else %}<div class="value muted" title="Chưa có lệnh bán lỗ nào nên không chia được — đây không phải là 0.">—</div>{% endif %}</div>
     <div class="card"><div class="label muted" title="Sụt giảm sâu nhất từ đỉnh vốn = (đỉnh − đáy)/đỉnh. Vượt MAX_DRAWDOWN_PCT → circuit-breaker đóng băng auto.">Max drawdown</div>
       <div class="value {{ 'neg' if p.max_drawdown_pct > 0 else '' }}">{{ "%.1f"|format(p.max_drawdown_pct) }}%</div></div>
   </div>

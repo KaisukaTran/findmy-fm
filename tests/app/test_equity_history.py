@@ -595,3 +595,17 @@ def test_curve_for_period_filters_and_appends_live_point(db):
     assert eh.curve_for_period(db, "all", now=now)[0] == [1.0, 2.0, 3.0]
     _snap(db, datetime(2026, 9, 5), equity=9.0)
     assert eh.curve_for_period(db, "30d", now=datetime(2026, 12, 1)) is None   # < 2 points
+
+
+def _card(html, label):
+    """The HTML of one Performance card, from its label to the next card."""
+    return html.split(f">{label}</div>", 1)[1].split('<div class="card">', 1)[0]
+
+
+def test_profit_factor_is_a_dash_without_losing_sells(db, client):
+    _seed_fills(db, [("AAA", "SELL", 1, 1.0, 0.0, 5.0, utcnow(), "pyramid:1:tp")])
+    card = _card(client.get("/partials/performance?period=all").text, "Profit factor")
+    assert "—" in card and "0.00" not in card and "neg" not in card
+    _seed_fills(db, [("AAA", "SELL", 1, 1.0, 0.0, -10.0, utcnow(), "pyramid:2:sl")])
+    card = _card(client.get("/partials/performance?period=all").text, "Profit factor")
+    assert "0.50" in card and "neg" in card

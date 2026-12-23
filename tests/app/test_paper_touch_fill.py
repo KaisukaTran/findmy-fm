@@ -258,3 +258,74 @@ def test_live_never_uses_the_touch_model(monkeypatch):
     monkeypatch.setattr(execution, "live_enabled", lambda: True)
     monkeypatch.setattr(settings, "paper_fill_touch_1m", True)
     assert not orders.touch_model_active()
+
+
+# --- the policy auto-approver must not overrule the candles ---------------------------------
+
+
+def _policy(monkeypatch, *, auto_trade: bool) -> None:
+    monkeypatch.setattr(settings, "autoapprove_enabled", True)
+    monkeypatch.setattr(settings, "autoapprove_max_notional", 10_000.0)
+    monkeypatch.setattr(settings, "auto_trade", auto_trade)
+
+
+@pytest.mark.parametrize("auto_trade", [True, False])
+@pytest.mark.parametrize(("side", "limit"), [("BUY", 11.0), ("SELL", 9.0)])
+def test_the_policy_pass_does_not_fill_what_the_candles_refused(
+    db, monkeypatch, side, limit, auto_trade,
+):
+    """Both limits are already through the market (10) and no candle traded through them from the
+    passive side: no venue would have filled them. The touch pass said so — and the policy pass,
+    running right after it in the same cycle, filled them at market."""
+    _paper(monkeypatch, prices={"SOL": 10.0}, candles={
+        "SOL": [_c(m, 10.0, 10.1, 9.9) for m in range(8, 0, -1)]})
+    _policy(monkeypatch, auto_trade=auto_trade)
+    order = _rung(db, price=limit, side=side, ref="t:x")
+
+    if auto_trade:
+        assert orders.auto_fill_due_orders(db) == []
+    assert orders.auto_approve_by_policy(db) == []
+
+    db.refresh(order)
+    assert order.status == PENDING
+    assert _fills(db) == []
+
+
+def test_without_auto_trade_the_policy_pass_fills_on_a_touch_at_the_limit(db, monkeypatch):
+    """It is then the only pass that fills anything, so it asks the same candles."""
+    _paper(monkeypatch, prices={"SOL": 10.0}, candles={
+        "SOL": [_c(5, 10.0, 10.1, 9.9), _c(4, 10.0, 10.0, 8.5), _c(3, 9.5, 10.0, 9.4)]})
+    _policy(monkeypatch, auto_trade=False)
+    order = _rung(db, price=9.0, ref="t:x")
+
+    assert orders.auto_approve_by_policy(db) == [order.id]
+    assert [(f.price, f.slippage) for f in _fills(db)] == [(9.0, 0.0)]
+
+
+def test_a_vetoed_rung_needs_a_fresh_touch_in_the_policy_pass_too(db, monkeypatch):
+    _paper(monkeypatch, prices={"SOL": 10.0}, candles={
+        "SOL": [_c(5, 10.0, 10.1, 9.9), _c(4, 10.0, 10.0, 8.5)]})
+    _policy(monkeypatch, auto_trade=False)
+    order = _rung(db, price=9.0, ref="t:x")
+    order.auto_veto = True
+    db.commit()
+    assert orders.auto_approve_by_policy(db) == []
+
+    order.auto_veto = False
+    db.commit()
+    assert orders.auto_approve_by_policy(db) == []  # the old touch happened while it was held
+
+
+@pytest.mark.parametrize("fields", [
+    {"order_type": "MARKET", "price": 0.0},      # always due, no candle involved
+    {"source": "manual", "source_ref": None},    # the touch pass only ever looks at kss orders
+])
+def test_orders_the_touch_model_does_not_govern_are_still_auto_approved(db, monkeypatch, fields):
+    _paper(monkeypatch, prices={"SOL": 10.0}, candles={})
+    _policy(monkeypatch, auto_trade=True)
+    monkeypatch.setattr(settings, "autoapprove_sources", ["kss", "manual"])
+    order = _rung(db, price=11.0, ref="t:x")
+    for name, value in fields.items():
+        setattr(order, name, value)
+    db.commit()
+    assert orders.auto_approve_by_policy(db) == [order.id]

@@ -481,6 +481,12 @@ def auto_approve_by_policy(db: Session) -> list[int]:
     a SELL (never gated) and a DCA-ladder rung exempted by `freeze_blocks` both still go
     through here while frozen; every other automated BUY still raises there and is skipped by
     the existing `except ValueError`.
+
+    Paper touch model: a KSS LIMIT is filled by the candle that traded through it, never by this
+    pass's price sample. With `auto_trade` on, `auto_fill_due_orders` has just made that decision
+    for every one of them, so this pass leaves them alone — it used to run straight after a
+    refusal and fill the very same order at market. With `auto_trade` off nothing else would ever
+    fill them, so the same candles are asked here.
     """
     if not settings.autoapprove_enabled:
         return []
@@ -502,11 +508,23 @@ def auto_approve_by_policy(db: Session) -> list[int]:
     # Resolved once per policy pass (not once per order) — same reasoning as batching the price
     # fetch above: every order in this pass is judged against the SAME ceiling.
     notional_cap = capital_scale.autoapprove_notional_cap_usd(db).value
+    touch_ids: set[int] = set()
+    touches: dict[str, list] = {}
+    if touch_model_active():
+        limits = [o for o in pend if o.source == "kss" and o.order_type == "LIMIT" and o.price > 0]
+        touch_ids = {o.id for o in limits}
+        if not settings.auto_trade:
+            touches = _touch_candles(limits)
+    held: list[PendingOrder] = []  # touch-model BUYs a gate stopped: they need a FRESH touch
     approved: list[int] = []
     for o in pend:
+        if o.id in touch_ids and settings.auto_trade:
+            continue
         # Exit SELLs reduce risk — never let a (possibly stale) veto trap them; only a
         # vetoed BUY (new risk) is held back.
         if o.auto_veto and o.side == "BUY":
+            if o.id in touch_ids:
+                held.append(o)
             continue
         if o.source not in settings.autoapprove_sources:
             continue
@@ -520,7 +538,11 @@ def auto_approve_by_policy(db: Session) -> list[int]:
         # (A KSS dip-buy must wait for the actual dip; approving it early defeats the DCA
         #  ladder and overpays. MARKET orders — TP/stop exits — are always due.)
         mkt = market.get(o.symbol) or 0.0
-        if o.order_type == "MARKET":
+        fill_price: float | None = None
+        if o.id in touch_ids and o.symbol in touches:
+            fill_price = _touch_fill_price(o, touches[o.symbol])
+            due = fill_price is not None
+        elif o.order_type == "MARKET":
             due = True
         elif o.side == "BUY":
             due = o.price > 0 and 0 < mkt <= o.price
@@ -529,10 +551,14 @@ def auto_approve_by_policy(db: Session) -> list[int]:
         if not due:
             continue
         try:
-            approve_order(db, o.id, reviewer="auto-approver")
+            approve_order(db, o.id, reviewer="auto-approver", fill_price=fill_price)
         except ValueError:  # insufficient cash / no price — skip, retry next tick
+            if fill_price is not None and o.side == "BUY":
+                held.append(o)
             continue
         approved.append(o.id)
+    if held:
+        reset_pending_buy_touch_windows(db, held)
     return approved
 
 

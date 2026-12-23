@@ -151,13 +151,15 @@ def status() -> dict:
 RUNTIME_KEY_LAST_PUBLIC_IP = "last_public_ip"
 _IP_LOOKUP_URL = "https://api.ipify.org"
 _IP_CHECK_INTERVAL_SEC = 300.0  # a few minutes; cheap, but must not run every cycle
-_last_ip_check_at: float = 0.0
+# None = never checked. Not 0.0: time.monotonic() counts from BOOT, so on a freshly started
+# machine 0.0 reads as "checked just now" and suppresses the first check (see notify._throttle_ok).
+_last_ip_check_at: float | None = None
 
 
 def reset_ip_check_throttle() -> None:
     """Clear the internal IP-check throttle (tests, and a credentials change)."""
     global _last_ip_check_at
-    _last_ip_check_at = 0.0
+    _last_ip_check_at = None
 
 
 def fetch_public_ip(timeout: float = 5.0) -> str | None:
@@ -194,7 +196,7 @@ def check_ip_change(db: Session, *, lookup=None) -> str | None:
     if not settings.live_trading:
         return None
     now = time.monotonic()
-    if now - _last_ip_check_at < _IP_CHECK_INTERVAL_SEC:
+    if _last_ip_check_at is not None and now - _last_ip_check_at < _IP_CHECK_INTERVAL_SEC:
         return None
     _last_ip_check_at = now
     try:

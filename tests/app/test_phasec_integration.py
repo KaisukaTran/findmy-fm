@@ -7,6 +7,7 @@ import pytest
 from app import hyperopt, ml, models, scanner
 from app.agents.ml_agent import MlAgent
 from app.config import settings
+from app.data import candle_cache
 
 _DAY = 86_400_000
 
@@ -118,7 +119,13 @@ class TestMlAgent:
 def scan_env_hyperopt(monkeypatch):
     """Scan fixture that mirrors test_scanner.py but leaves hyperopt_enabled
     settable per test."""
-    monkeypatch.setattr(scanner, "data_provider", lambda: _FakeProvider())
+    # Route the candle source through the fake too, from a cold cache. Patching data_provider
+    # alone leaves the OHLCV prefetch on the live exchange, and these tests then pass only when
+    # an earlier test happened to leave BTC candles in the cache (see test_scanner.scan_env).
+    _fake = _FakeProvider()
+    monkeypatch.setattr(scanner, "data_provider", lambda: _fake)
+    monkeypatch.setattr(scanner, "_provider_factory", lambda _xid: _fake)
+    candle_cache.clear()
     monkeypatch.setattr(
         "app.kss.pyramid.get_exchange_info",
         lambda s: {"minQty": 0.00001, "stepSize": 0.00001, "maxQty": 10000.0},

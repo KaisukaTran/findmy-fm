@@ -89,7 +89,9 @@ _FLAGGED_KEY_PREFIX = "asset_guard_flagged:"
 # universe symbol per scan (dozens-hundreds of calls), so without this it would write one
 # audit row per symbol per scan instead of one per outage.
 _STALE_AUDIT_COOLDOWN_SEC = 600.0
-_last_stale_audit_at: float = 0.0
+# None = never written. Not 0.0: time.monotonic() counts from BOOT, so on a freshly started
+# machine 0.0 reads as "written just now" and loses the first row (see notify._throttle_ok).
+_last_stale_audit_at: float | None = None
 
 
 class FetchError(RuntimeError):
@@ -99,7 +101,7 @@ class FetchError(RuntimeError):
 def reset_stale_audit_throttle() -> None:
     """Clear the in-process stale-audit debounce (tests)."""
     global _last_stale_audit_at
-    _last_stale_audit_at = 0.0
+    _last_stale_audit_at = None
 
 
 # --- HTTP + defensive parsing ---------------------------------------------------------------
@@ -614,7 +616,8 @@ def _tag_reason(product: dict | None) -> str | None:
 def _audit_stale_once(db, never_fetched: bool) -> None:
     global _last_stale_audit_at
     now = time.monotonic()
-    if now - _last_stale_audit_at < _STALE_AUDIT_COOLDOWN_SEC:
+    if (_last_stale_audit_at is not None
+            and now - _last_stale_audit_at < _STALE_AUDIT_COOLDOWN_SEC):
         return
     _last_stale_audit_at = now
     from app import audit
